@@ -93,6 +93,7 @@ describe("register(ctx) static import graph stays leaf-only", () => {
       "./actions-core",
       "./config-store",
       "./connection-materializer",
+      "./connection-service-setup",
     ]) {
       expect(graph.has(mod), `missing ${mod}`).toBe(true);
     }
