@@ -60,6 +60,7 @@ import {
 } from "./route-handlers";
 import { buildBearerAuthHeaderFromNango } from "./first-party-mcp";
 import { makeSaveNangoConnectionAction } from "./actions-core";
+import { makeConnectionServiceSetupProvider } from "./connection-service-setup";
 import { setNangoConfigStore } from "./config-store";
 import { setNangoRuntime } from "./runtime-store";
 import {
@@ -75,6 +76,7 @@ const NANGO_SYSTEM_CAPABILITY = "nango-system";
 const HOST_CONNECTOR_CONFIG_CAPABILITY = "@cinatra-ai/host:connector-config";
 const HOST_ACTION_GUARD_CAPABILITY = "@cinatra-ai/host:extension-action-guard";
 const NANGO_CONNECTION_MATERIALIZER_CAPABILITY = "nango-connection-materializer";
+const CONNECTION_SERVICE_SETUP_CAPABILITY = "connection-service-setup";
 
 type HostActionGuard = {
   require(packageId: string, mode: "read" | "manage"): Promise<void>;
@@ -211,5 +213,14 @@ export function register(ctx: ExtensionHostContext): void {
       connectionIds: CINATRA_NANGO_CONNECTION_IDS,
       connectorDefinitions: NANGO_CONNECTOR_DEFINITIONS,
     },
+  });
+
+  // 5. The connection-service setup step (SDK ABI 2.13.0, S2): the host draws
+  // its setup secrets step from these fields and saves through this provider.
+  // The save runs behind the same lazily resolved manage guard as the save
+  // action above and does not redirect.
+  ctx.capabilities.registerProvider(CONNECTION_SERVICE_SETUP_CAPABILITY, {
+    packageName: PACKAGE_NAME,
+    impl: makeConnectionServiceSetupProvider(requireManage),
   });
 }
