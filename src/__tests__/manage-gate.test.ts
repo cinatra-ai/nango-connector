@@ -1,104 +1,175 @@
 /**
- * Security proof: the connection save action is gated on the manage permission
- * as its FIRST executable statement. It writes the workspace-wide Nango gateway
- * secret. All three layers are pinned:
- *   1. actions.ts binds the factory to the SDK gate
- *      `requireExtensionAction(NANGO_PACKAGE_ID, "manage")`, and the const is
- *      this package's id;
- *   2. the actions-core body gates FIRST on `await requireManage();`;
- *   3. the guard that register.ts injects calls
- *      `guard.require(PACKAGE_NAME, "manage")` and THROWS when the host service
- *      is absent (fail-closed).
+ * Security proof, by behaviour: every road that saves the connection-service
+ * credentials runs behind the host's manage guard.
+ *
+ * There are three roads to the same write, and the test takes each one from
+ * where its caller takes it:
+ *   - the server action that `../actions` exports, guarded by the REAL
+ *     `requireExtensionAction` of the extension SDK (a recording guard is bound
+ *     to its host slot);
+ *   - the save action on the `nango-system` provider and the save of the
+ *     `connection-service-setup` provider, both as `register(ctx)` REGISTERED
+ *     them, guarded by the host's action-guard service.
+ *
+ * The settings store, the network client and the redirect record their calls.
+ * For each road:
+ *   - the guard denies: the save rejects with the guard's error and the guard
+ *     call is the only recorded call (so the guard also comes first and is
+ *     awaited);
+ *   - the guard is absent: the save rejects and nothing is called;
+ *   - the guard allows: it was asked for "manage" on this package, once and
+ *     first, and the write IS reached (so the two denials prove something).
  *
  * Where it runs: this repository's own CI skips its tests (it declares host
  * packages as optional peers), and the host's extension suites run them at the
  * commit the host pins.
  */
-import { describe, it, expect } from "vitest";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import {
+  _resetExtensionActionGuardForTests,
+  setExtensionActionGuard,
+} from "@cinatra-ai/sdk-extensions";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-/** This package's own `src/`, relative to this test file. */
-const SRC = join(dirname(fileURLToPath(import.meta.url)), "..");
+const PACKAGE_NAME = "@cinatra-ai/nango-connector";
+const DENIED = "denied by the host guard";
 
-/**
- * Strip leading whitespace + line/block comments so the remainder begins at the
- * first EXECUTABLE statement. Asserting against THIS (not merely the first
- * `await`) closes the hole where a synchronous statement (e.g. a config read or
- * a credential write) is slipped in before the gate.
- */
-function firstExecutableStatement(body: string): string {
-  let s = body;
-  for (;;) {
-    const before = s;
-    s = s.replace(/^\s+/, "");
-    if (s.startsWith("//")) {
-      const nl = s.indexOf("\n");
-      s = nl === -1 ? "" : s.slice(nl + 1);
-    } else if (s.startsWith("/*")) {
-      const end = s.indexOf("*/");
-      s = end === -1 ? "" : s.slice(end + 2);
-    }
-    if (s === before) break;
+/** Every call on a port, in order. */
+const { calls, REDIRECT } = vi.hoisted(() => ({
+  calls: [] as Array<{ port: string; args: unknown[] }>,
+  REDIRECT: "test redirect",
+}));
+
+vi.mock("server-only", () => ({}));
+// Next's redirect ends an action by throwing.
+vi.mock("next/navigation", () => ({
+  redirect: (...args: unknown[]) => {
+    calls.push({ port: "redirect", args });
+    throw new Error(REDIRECT);
+  },
+}));
+// The service client, kept off the network. A save uses it after the write.
+vi.mock("@nangohq/node", () => ({
+  Nango: class {
+    serverUrl = "https://nango.test";
+    secretKey = "secret";
+    http = {
+      defaults: {},
+      get: async (...args: unknown[]) => {
+        calls.push({ port: "network.get", args });
+        return { data: {} };
+      },
+      put: async (...args: unknown[]) => void calls.push({ port: "network.put", args }),
+    };
+  },
+}));
+
+import { saveNangoConnectionAction } from "../actions";
+import { _resetNangoConfigStoreForTests } from "../config-store";
+import { _resetNangoConnectionMaterializerForTests } from "../connection-materializer";
+import { register } from "../register";
+import { _resetNangoRuntimeForTests } from "../runtime-store";
+
+type Save = (formData: FormData) => Promise<void>;
+type Guard = "allows" | "denies" | "absent";
+
+/** Activate the connector on a fake host; returns what it registered. */
+function activate(guard: Guard) {
+  const requireGuard = async (...args: unknown[]) => {
+    calls.push({ port: "guard", args });
+    // Settles on a later tick, so a save that does not await it goes on.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    if (guard === "denies") throw new Error(DENIED);
+  };
+  const services: Record<string, unknown> = {
+    "@cinatra-ai/host:connector-config": {
+      read: (key: string, fallback: unknown) => {
+        calls.push({ port: "store.read", args: [key] });
+        return fallback;
+      },
+      write: (...args: unknown[]) => void calls.push({ port: "store.write", args }),
+      delete: (...args: unknown[]) => void calls.push({ port: "store.delete", args }),
+    },
+  };
+  _resetExtensionActionGuardForTests();
+  if (guard !== "absent") {
+    services["@cinatra-ai/host:extension-action-guard"] = { require: requireGuard };
+    setExtensionActionGuard(requireGuard);
   }
-  return s;
+
+  const registered: Array<{ capability: string; impl: unknown }> = [];
+  register({
+    runtime: { mode: "production" },
+    capabilities: {
+      registerProvider: (capability: string, provider: { impl: unknown }) =>
+        registered.push({ capability, impl: provider.impl }),
+      resolveProviders: (capability: string) =>
+        services[capability] ? [{ packageName: "host", impl: services[capability] }] : [],
+    },
+  } as unknown as Parameters<typeof register>[0]);
+
+  calls.length = 0;
+  return <T>(capability: string): T => {
+    const matches = registered.filter((entry) => entry.capability === capability);
+    expect(matches, `"${capability}" is registered exactly once`).toHaveLength(1);
+    return matches[0]!.impl as T;
+  };
 }
 
-const ACTIONS_SOURCE = readFileSync(
-  join(SRC, "actions.ts"),
-  "utf-8",
-);
-const CORE_SOURCE = readFileSync(
-  join(SRC, "actions-core.ts"),
-  "utf-8",
-);
-const REGISTER_SOURCE = readFileSync(
-  join(SRC, "register.ts"),
-  "utf-8",
-);
+afterEach(() => {
+  _resetExtensionActionGuardForTests();
+  _resetNangoConfigStoreForTests();
+  _resetNangoConnectionMaterializerForTests();
+  _resetNangoRuntimeForTests();
+});
 
-function extractCoreFunctionBody(source: string, fnName: string): string {
-  const marker = `async function ${fnName}`;
-  const start = source.indexOf(marker);
-  if (start === -1) throw new Error(`fn ${fnName} not found`);
-  let i = source.indexOf("{", start);
-  const bodyStart = i;
-  let depth = 0;
-  for (; i < source.length; i++) {
-    if (source[i] === "{") depth++;
-    else if (source[i] === "}") {
-      depth--;
-      if (depth === 0) break;
-    }
-  }
-  return source.slice(bodyStart + 1, i);
+type Registered = ReturnType<typeof activate>;
+
+const SAVE_ROADS: Array<{ road: string; saveOf: (registered: Registered) => Save }> = [
+  { road: "the exported server action", saveOf: () => saveNangoConnectionAction },
+  {
+    road: "the nango-system save action",
+    saveOf: (registered) =>
+      registered<{ saveNangoConnectionAction: Save }>("nango-system").saveNangoConnectionAction,
+  },
+  {
+    road: "the connection-service-setup save",
+    saveOf: (registered) => {
+      const provider = registered<{ save: Save }>("connection-service-setup");
+      return (formData) => provider.save(formData);
+    },
+  },
+];
+
+function credentials(): FormData {
+  const formData = new FormData();
+  formData.set("secretKey", "secret");
+  formData.set("serverUrl", "https://nango.test");
+  return formData;
 }
 
-describe("nango connection action — extension manage gate", () => {
-  it("NANGO_PACKAGE_ID resolves to the nango-connector package id", () => {
-    expect(ACTIONS_SOURCE).toContain(`const NANGO_PACKAGE_ID = "@cinatra-ai/nango-connector"`);
+describe.each(SAVE_ROADS)("$road runs behind the host's manage guard", ({ saveOf }) => {
+  it("rejects with the guard's error and touches nothing when the guard denies", async () => {
+    const save = saveOf(activate("denies"));
+    await expect(save(credentials())).rejects.toThrow(DENIED);
+    expect(calls).toEqual([{ port: "guard", args: [PACKAGE_NAME, "manage"] }]);
   });
 
-  it('the "use server" build site binds the factory to the SDK manage gate', () => {
-    expect(ACTIONS_SOURCE).toContain(
-      `makeSaveNangoConnectionAction(() =>
-  requireExtensionAction(NANGO_PACKAGE_ID, "manage"),
-)`,
-    );
+  it("fails closed and touches nothing when the guard is absent", async () => {
+    const save = saveOf(activate("absent"));
+    await expect(save(credentials())).rejects.toThrow(/guard/);
+    expect(calls).toEqual([]);
   });
 
-  it("actions-core saveNangoConnectionAction: the FIRST executable statement is the injected manage gate", () => {
-    const body = extractCoreFunctionBody(CORE_SOURCE, "saveNangoConnectionAction");
-    expect(firstExecutableStatement(body).startsWith("await requireManage();")).toBe(true);
-  });
-
-  it("the serverEntry build site's guard requires manage on the right package and fails closed when absent", () => {
-    expect(REGISTER_SOURCE).toContain('await guard.require(PACKAGE_NAME, "manage");');
-    expect(REGISTER_SOURCE).toContain('const PACKAGE_NAME = "@cinatra-ai/nango-connector"');
-    // Fail-closed branch: a missing host guard service throws BEFORE any body runs.
-    expect(REGISTER_SOURCE).toMatch(
-      /if \(!guard \|\| typeof guard\.require !== "function"\) \{[\s\S]{0,80}?throw new Error\(/,
-    );
+  it("reaches the write once the guard allows manage on this package", async () => {
+    const save = saveOf(activate("allows"));
+    await save(credentials()).catch((error: Error) => {
+      if (error.message !== REDIRECT) throw error;
+    });
+    expect(calls[0]).toEqual({ port: "guard", args: [PACKAGE_NAME, "manage"] });
+    expect(calls.filter((call) => call.port === "guard")).toHaveLength(1);
+    expect(calls).toContainEqual({
+      port: "store.write",
+      args: ["nango", expect.objectContaining({ secretKey: "secret", serverUrl: "https://nango.test" })],
+    });
   });
 });
