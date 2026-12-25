@@ -27,6 +27,15 @@ vi.mock("../nango", async (importOriginal) => {
 });
 
 import { createNangoConnectSession } from "../nango-connect-ui";
+import {
+  clearNangoConnectionRecords,
+  getPrimarySavedNangoConnection,
+  getPrimarySavedNangoConnections,
+  listSavedNangoConnections,
+  removeNangoConnectionRecord,
+  saveNangoConnectionRecord,
+  type NangoConnectorKey,
+} from "../nango";
 import { _resetNangoConfigStoreForTests, setNangoConfigStore } from "../config-store";
 
 const configRows = new Map<string, unknown>();
@@ -132,5 +141,137 @@ describe("createNangoConnectSession — reconnect ownership (CWE-863)", () => {
     });
     expect(token).toBe("reconnect-token");
     expect(createReconnectSessionSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+// cinatra#7095 — a saved connection belongs to the installation or to one
+// person. A save replaces only the owner's own earlier connection, and a read
+// that names no person gets the installation-wide one.
+function savePersonal(userId: string, connectionId: string, connectorKey: NangoConnectorKey = "gmail") {
+  return saveNangoConnectionRecord(
+    connectorKey,
+    { connectionId, providerConfigKey: `cinatra-${connectorKey}`, scope: "user", userId },
+    { scope: "user", userId },
+  );
+}
+
+function saveInstallationWide(connectionId: string, connectorKey: NangoConnectorKey = "gmail") {
+  return saveNangoConnectionRecord(connectorKey, {
+    connectionId,
+    providerConfigKey: `cinatra-${connectorKey}`,
+  });
+}
+
+function savedIds(connectorKey: NangoConnectorKey = "gmail") {
+  return listSavedNangoConnections(connectorKey)
+    .map((entry) => entry.connectionId)
+    .sort();
+}
+
+describe("saveNangoConnectionRecord — one connection per owner", () => {
+  it("keeps two people's connections side by side", async () => {
+    await savePersonal("ada", "ada-1");
+    await savePersonal("ben", "ben-1");
+
+    expect(savedIds()).toEqual(["ada-1", "ben-1"]);
+    expect(getPrimarySavedNangoConnection("gmail", { scope: "user", userId: "ada" })?.connectionId).toBe("ada-1");
+    expect(getPrimarySavedNangoConnection("gmail", { scope: "user", userId: "ben" })?.connectionId).toBe("ben-1");
+  });
+
+  it("leaves one connection for a person who connects again", async () => {
+    await savePersonal("ada", "ada-1");
+    await savePersonal("ben", "ben-1");
+    await savePersonal("ada", "ada-2");
+
+    expect(savedIds()).toEqual(["ada-2", "ben-1"]);
+  });
+
+  it("keeps an installation-wide and a personal connection side by side", async () => {
+    await saveInstallationWide("shared-1");
+    await savePersonal("ada", "ada-1");
+
+    expect(savedIds()).toEqual(["ada-1", "shared-1"]);
+  });
+
+  it("replaces only the installation-wide connection on an installation-wide save", async () => {
+    await savePersonal("ada", "ada-1");
+    await saveInstallationWide("shared-1");
+    await saveInstallationWide("shared-2");
+
+    expect(savedIds()).toEqual(["ada-1", "shared-2"]);
+  });
+
+  it("keeps several installation-wide connections of a multiple connector", async () => {
+    for (const connectionId of ["one", "two"]) {
+      await saveNangoConnectionRecord(
+        "a2aServer",
+        { connectionId, providerConfigKey: "cinatra-a2a-server" },
+        { multiple: true },
+      );
+    }
+
+    expect(savedIds("a2aServer")).toEqual(["one", "two"]);
+  });
+});
+
+describe("removal of one person's connection", () => {
+  it("leaves the other person's when one record is removed", async () => {
+    await savePersonal("ada", "ada-1");
+    await savePersonal("ben", "ben-1");
+    await removeNangoConnectionRecord("gmail", "ben-1", { scope: "user", userId: "ben" });
+
+    expect(savedIds()).toEqual(["ada-1"]);
+  });
+
+  it("leaves the other person's and the installation-wide one when a person's records are cleared", async () => {
+    await saveInstallationWide("shared-1");
+    await savePersonal("ada", "ada-1");
+    await savePersonal("ben", "ben-1");
+    await clearNangoConnectionRecords("gmail", { scope: "user", userId: "ada" });
+
+    expect(savedIds()).toEqual(["ben-1", "shared-1"]);
+  });
+});
+
+describe("a read that names no person", () => {
+  it("gets the installation-wide connection, also when a person's is stored before it", async () => {
+    await savePersonal("ada", "ada-1");
+    await saveInstallationWide("shared-1");
+    await savePersonal("ben", "ben-1");
+
+    expect(getPrimarySavedNangoConnection("gmail")?.connectionId).toBe("shared-1");
+    expect(getPrimarySavedNangoConnections().gmail?.connectionId).toBe("shared-1");
+  });
+
+  it("gets nothing when only people's own connections are saved", async () => {
+    await savePersonal("ada", "ada-1", "googleOAuth");
+    await savePersonal("ben", "ben-1", "googleOAuth");
+
+    expect(getPrimarySavedNangoConnection("googleOAuth")).toBeNull();
+    expect(getPrimarySavedNangoConnections().googleOAuth).toBeNull();
+  });
+
+  it("still lists every record for a caller that asks for the list", async () => {
+    await saveInstallationWide("shared-1");
+    await savePersonal("ada", "ada-1");
+
+    expect(listSavedNangoConnections("gmail")).toHaveLength(2);
+  });
+});
+
+describe("GitHub — one connection for the installation", () => {
+  it("is returned to a read without a person although it is stored under a person", async () => {
+    await savePersonal("ada", "ada-gh", "github");
+
+    expect(getPrimarySavedNangoConnection("github")?.connectionId).toBe("ada-gh");
+    expect(getPrimarySavedNangoConnections().github?.connectionId).toBe("ada-gh");
+  });
+
+  it("is replaced by the next save, so a disconnect leaves no older one behind", async () => {
+    await savePersonal("ada", "ada-gh", "github");
+    await savePersonal("ben", "ben-gh", "github");
+    await removeNangoConnectionRecord("github", "ben-gh");
+
+    expect(savedIds("github")).toEqual([]);
   });
 });

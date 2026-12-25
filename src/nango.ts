@@ -94,6 +94,13 @@ export const CINATRA_NANGO_CONNECTION_IDS = {
   youtube: "cinatra-youtube",
 } as const;
 
+// Connector keys whose ONE connection serves the whole installation although the
+// Connect button stores it under the person who made it: GitHub is connected by
+// an administrator, and every GitHub reader names no person (status, access
+// token, repository list). For these keys a save replaces the stored connection,
+// and a read without a person returns it.
+const SINGLE_CONNECTION_CONNECTOR_KEYS: ReadonlySet<NangoConnectorKey> = new Set(["github"]);
+
 function getConnectorKeysForProviderConfigKey(providerConfigKey: string): NangoConnectorKey[] {
   return (Object.entries(CINATRA_NANGO_PROVIDER_CONFIG_KEYS) as Array<[NangoConnectorKey, string]>)
     .filter(([, value]) => value === providerConfigKey)
@@ -469,6 +476,36 @@ export function listSavedNangoConnections(
   });
 }
 
+// The ONE connection a read gets. A read that names a person gets that person's
+// own. A read that names no person gets the installation-wide one and never a
+// person's own, except for SINGLE_CONNECTION_CONNECTOR_KEYS.
+function pickPrimaryConnection(
+  connectorKey: NangoConnectorKey,
+  entries: SavedNangoConnection[],
+  options?: {
+    scope?: "app" | "user";
+    userId?: string;
+  },
+): SavedNangoConnection | null {
+  const scope = options?.scope ?? "app";
+  const match = entries.find((entry) => {
+    if ((entry.scope ?? "app") !== scope) {
+      return false;
+    }
+
+    return scope === "user" ? entry.userId === options?.userId : true;
+  });
+  if (match) {
+    return match;
+  }
+
+  if (!options?.scope && SINGLE_CONNECTION_CONNECTOR_KEYS.has(connectorKey)) {
+    return entries[0] ?? null;
+  }
+
+  return null;
+}
+
 export function getPrimarySavedNangoConnection(
   connectorKey: NangoConnectorKey,
   options?: {
@@ -476,7 +513,7 @@ export function getPrimarySavedNangoConnection(
     userId?: string;
   },
 ) {
-  return listSavedNangoConnections(connectorKey, options)[0] ?? null;
+  return pickPrimaryConnection(connectorKey, listSavedNangoConnections(connectorKey), options);
 }
 
 export function getPrimarySavedNangoConnections(
@@ -489,24 +526,7 @@ export function getPrimarySavedNangoConnections(
   const result = {} as Partial<Record<NangoConnectorKey, SavedNangoConnection | null>>;
 
   for (const connectorKey of Object.keys(store.connections) as NangoConnectorKey[]) {
-    const matching = (store.connections[connectorKey] ?? []).filter((entry) => {
-      if (!options?.scope) {
-        return true;
-      }
-
-      const entryScope = entry.scope ?? "app";
-      if (entryScope !== options.scope) {
-        return false;
-      }
-
-      if (options.scope === "user") {
-        return entry.userId === options.userId;
-      }
-
-      return true;
-    });
-
-    result[connectorKey] = matching[0] ?? null;
+    result[connectorKey] = pickPrimaryConnection(connectorKey, store.connections[connectorKey] ?? [], options);
   }
 
   return result as Record<NangoConnectorKey, SavedNangoConnection | null>;
@@ -550,7 +570,11 @@ export async function saveNangoConnectionRecord(
     // multiple=false (default): replace all app-scope entries with the new one.
     return options?.multiple ?? false;
   });
-  store.connections[connectorKey] = options?.multiple ? [...deduped, normalized] : [normalized];
+  // `deduped` already dropped what this save replaces, so the entries of other
+  // people and of the installation stay.
+  store.connections[connectorKey] = SINGLE_CONNECTION_CONNECTOR_KEYS.has(connectorKey)
+    ? [normalized]
+    : [...deduped, normalized];
   writeStoredNangoConnections(store);
 }
 
