@@ -674,29 +674,55 @@ type NangoOAuth2IntegrationCredentials = {
   scopes?: string;
 };
 
-export async function getNangoIntegration(providerConfigKey: string) {
+function readErrorStatus(error: unknown): number | undefined {
+  if (!error || typeof error !== "object") return undefined;
+  const candidate = error as { response?: { status?: number }; status?: number };
+  return candidate.response?.status ?? candidate.status;
+}
+
+/** Null only when the service has no such integration. A failed read throws; its
+ * text names no cause, because an error of the service can echo what was sent. */
+async function readNangoIntegration(providerConfigKey: string) {
   if (!isNangoConfigured()) {
     return null;
   }
 
-  const nango = getNangoClient();
-
   try {
-    const integration = await nango.getIntegration(
+    const integration = await getNangoClient().getIntegration(
       { uniqueKey: providerConfigKey },
       { include: ["credentials"] },
     );
 
     return integration.data ?? null;
-  } catch {
-    return null;
+  } catch (error) {
+    if (readErrorStatus(error) === 404) return null;
+    throw new Error(
+      "The connection service (Nango) could not be read. Check that it is running and that this instance uses its secret key, then try again.",
+    );
   }
 }
 
+export async function getNangoIntegration(providerConfigKey: string) {
+  return readNangoIntegration(providerConfigKey).catch(() => null);
+}
+
+/**
+ * The client of an integration, or null when there is none and also when the
+ * service cannot be read. The settings of other connectors call this and show
+ * their stored values while the service is down, so it does not throw. Use
+ * `readNangoOAuth2IntegrationCredentials` where a missing client is a decision.
+ */
 export async function getNangoOAuth2IntegrationCredentials(
   providerConfigKey: string,
 ): Promise<NangoOAuth2IntegrationCredentials | null> {
-  const integration = await getNangoIntegration(providerConfigKey);
+  return readNangoOAuth2IntegrationCredentials(providerConfigKey).catch(() => null);
+}
+
+/** The same, but a service that cannot be read is an error, not a missing client. */
+export async function readNangoOAuth2IntegrationCredentials(
+  providerConfigKey: string,
+): Promise<NangoOAuth2IntegrationCredentials | null> {
+  const integration = await readNangoIntegration(providerConfigKey);
   const credentials = integration?.credentials;
 
   if (!credentials || credentials.type !== "OAUTH2") {
@@ -711,31 +737,28 @@ export async function getNangoOAuth2IntegrationCredentials(
   };
 }
 
+const isFilled = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
+
 /**
- * Google OAuth *client* credentials (clientId/clientSecret), resolved the SAME
- * way as `@cinatra-ai/google-oauth-connection`'s `getGoogleOAuthSettings`: the
- * Nango integration credentials are the source of truth, with the DB
- * `"google_oauth"` connector-config as a resilience fallback across Nango
- * restarts. Inlined here from nango's OWN exports so the connector's OAuth
- * connect UI no longer imports `@cinatra-ai/google-oauth-connection` (SDK-only
- * decouple). INVARIANT: this + `getGoogleOAuthSettings` must stay in
- * sync on the `"google_oauth"` config key and the Nango-first precedence.
+ * The Google client that Connect gives to an integration. The stored client (the
+ * `"google_oauth"` connector-config row) counts when it is complete. The service
+ * holds a copy of it, and an older copy must not come back on Connect. The copy
+ * is asked only while no complete client is stored. The two are never mixed: an
+ * id with the secret of another client is no client.
  */
 export async function getNangoGoogleOAuthClientCredentials(): Promise<{
   clientId?: string;
   clientSecret?: string;
 }> {
-  const nangoCredentials = await getNangoOAuth2IntegrationCredentials(
-    CINATRA_NANGO_PROVIDER_CONFIG_KEYS.googleOAuth,
-  );
-  const stored = getNangoConfigStore().read<{ clientId?: string; clientSecret?: string }>(
+  const stored = getNangoConfigStore().read<{ clientId?: unknown; clientSecret?: unknown }>(
     "google_oauth",
     {},
   );
-  return {
-    clientId: nangoCredentials?.clientId ?? stored.clientId,
-    clientSecret: nangoCredentials?.clientSecret ?? stored.clientSecret,
-  };
+  if (isFilled(stored.clientId) && isFilled(stored.clientSecret)) {
+    return { clientId: stored.clientId, clientSecret: stored.clientSecret };
+  }
+  const held = await readNangoOAuth2IntegrationCredentials(CINATRA_NANGO_PROVIDER_CONFIG_KEYS.googleOAuth);
+  return { clientId: held?.clientId, clientSecret: held?.clientSecret };
 }
 
 export async function ensureNangoIntegration(input: {
@@ -1027,13 +1050,8 @@ export async function deleteNangoConnectionStrict(
   try {
     await nango.deleteConnection(providerConfigKey, connectionId);
   } catch (error) {
-    const status =
-      error && typeof error === "object"
-        ? ((error as { response?: { status?: number } }).response?.status ??
-          (error as { status?: number }).status)
-        : undefined;
     // 404 / already-gone is success (idempotent).
-    if (status === 404) {
+    if (readErrorStatus(error) === 404) {
       return;
     }
     throw new Error(getNangoErrorMessage(error, "Nango connection delete failed."));

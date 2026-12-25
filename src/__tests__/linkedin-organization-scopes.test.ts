@@ -21,14 +21,14 @@ vi.mock("../nango", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../nango")>();
   return {
     ...actual,
-    getNangoOAuth2IntegrationCredentials: vi.fn(async () => null),
+    readNangoOAuth2IntegrationCredentials: vi.fn(async () => null),
     isNangoConfigured: vi.fn(() => true),
     ensureNangoIntegration: vi.fn(async (input: unknown) => input),
   };
 });
 
 import { ensureNangoConnectorIntegration } from "../nango-connect-ui";
-import { ensureNangoIntegration, getNangoOAuth2IntegrationCredentials } from "../nango";
+import { ensureNangoIntegration, readNangoOAuth2IntegrationCredentials } from "../nango";
 import { _resetNangoConfigStoreForTests, setNangoConfigStore } from "../config-store";
 
 beforeEach(() => {
@@ -44,7 +44,7 @@ beforeEach(() => {
       configRows.delete(id);
     },
   });
-  vi.mocked(getNangoOAuth2IntegrationCredentials).mockResolvedValue(null);
+  vi.mocked(readNangoOAuth2IntegrationCredentials).mockResolvedValue(null);
 });
 
 function appliedLinkedInScopes(): string[] {
@@ -85,7 +85,7 @@ describe("linkedin integration scopes per app kind", () => {
   });
 
   it("a CM app saved over an older OpenID integration PATCHes the row's CM pair, with no OpenID scope", async () => {
-    vi.mocked(getNangoOAuth2IntegrationCredentials).mockResolvedValue({
+    vi.mocked(readNangoOAuth2IntegrationCredentials).mockResolvedValue({
       clientId: "oidc-nango-id",
       clientSecret: "oidc-nango-secret",
     });
@@ -100,7 +100,7 @@ describe("linkedin integration scopes per app kind", () => {
   });
 
   it("with the flag on and only a client id on the row, Connect stops before any PATCH (fails closed)", async () => {
-    vi.mocked(getNangoOAuth2IntegrationCredentials).mockResolvedValue({
+    vi.mocked(readNangoOAuth2IntegrationCredentials).mockResolvedValue({
       clientId: "oidc-nango-id",
       clientSecret: "oidc-nango-secret",
     });

@@ -7,7 +7,7 @@ import {
   getNangoClient,
   getNangoConnection,
   getNangoGoogleOAuthClientCredentials,
-  getNangoOAuth2IntegrationCredentials,
+  readNangoOAuth2IntegrationCredentials,
   isNangoConfigured,
   listSavedNangoConnections,
   saveNangoConnectionRecord,
@@ -74,7 +74,9 @@ const YOUTUBE_NANGO_SCOPES = [
  * LinkedIn OAuth client credentials, resolved with the SAME precedence as the
  * host linkedin surface's settings reader: the Nango integration credentials
  * are the source of truth, with the DB `"linkedin"` connector-config row (via
- * the injected store) as the resilience fallback. Parity is test-pinned —
+ * the injected store) as the fallback when the service holds none. A service that
+ * cannot be read stops Connect, so that an older row does not replace the client
+ * it holds. Parity is test-pinned —
  * keep this chain in sync with the host's `getLinkedInAPISettings`.
  *
  * With `organizationPosting: true` on the row (a Community Management app),
@@ -89,9 +91,6 @@ async function getLinkedInClientCredentials(): Promise<{
   clientSecret?: string;
   organizationPosting: boolean;
 }> {
-  const nangoCredentials = await getNangoOAuth2IntegrationCredentials(
-    CINATRA_NANGO_PROVIDER_CONFIG_KEYS.linkedin,
-  );
   const stored = getNangoConfigStore().read<{
     clientId?: unknown;
     clientSecret?: unknown;
@@ -114,6 +113,9 @@ async function getLinkedInClientCredentials(): Promise<{
     };
   }
 
+  const nangoCredentials = await readNangoOAuth2IntegrationCredentials(
+    CINATRA_NANGO_PROVIDER_CONFIG_KEYS.linkedin,
+  );
   return {
     clientId: nangoCredentials?.clientId || storedClientId,
     clientSecret: nangoCredentials?.clientSecret || storedClientSecret,
@@ -198,7 +200,7 @@ export async function ensureNangoConnectorIntegration(connectorKey: NangoConnect
       // Same chain the host's github surface uses for these credentials: the
       // Nango integration itself is the source of truth (this package's own
       // reader) — no host import.
-      const credentials = await getNangoOAuth2IntegrationCredentials(
+      const credentials = await readNangoOAuth2IntegrationCredentials(
         CINATRA_NANGO_PROVIDER_CONFIG_KEYS.github,
       );
       if (!credentials?.clientId || !credentials?.clientSecret) {
