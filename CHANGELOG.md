@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Unreleased
 
 - Changed: `cinatra/logo.svg` is now the official Nango logo.
+- Fixed: saving a connection replaces only the earlier connection of the same person, or, for an installation-wide connection, the earlier installation-wide one. Before, a second person's connection dropped the first person's (cinatra#7095).
+- Changed: `getPrimarySavedNangoConnection` and `getPrimarySavedNangoConnections` without a scope return the installation-wide connection and never a person's own. GitHub keeps its one connection, which these reads return as before.
 
 ## 0.1.7
 - Nango configuration now flows from the host: the secret key, server URL, and connect URL are declared as manifest environment-overrides and are no longer read from the process environment directly; the host applies manifest-sourced override precedence on the connector-config capability.
