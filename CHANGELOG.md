@@ -5,6 +5,10 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+- Changed: `cinatra/logo.svg` is now the official Nango logo.
+
 ## 0.1.7
 - Nango configuration now flows from the host: the secret key, server URL, and connect URL are declared as manifest environment-overrides and are no longer read from the process environment directly; the host applies manifest-sourced override precedence on the connector-config capability.
 - Settings-page server-URL and runtime-mode reads come from the connector runtime context.
