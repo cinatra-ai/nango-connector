@@ -1,5 +1,5 @@
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { _resetNangoConfigStoreForTests, setNangoConfigStore } from "../config-store";
 import {
   CINATRA_NANGO_PROVIDER_CONFIG_KEYS,
@@ -15,11 +15,15 @@ type ConnectionBody = {
   credentials: { type: string; apiKey: string };
 };
 
-// Each operation constructs a fresh SDK client against the same empty service.
-vi.mock("@nangohq/node", () => {
-  const integrations = new Map<string, string>();
-  const tokens = new Map<string, string>();
+// Each operation constructs a fresh SDK client against the same service.
+const { integrations, tokens, mutations, beforeCreate } = vi.hoisted(() => ({
+  beforeCreate: vi.fn<(key: string, provider: string) => void>(),
+  integrations: new Map<string, string>(),
+  tokens: new Map<string, string>(),
+  mutations: [] as string[],
+}));
 
+vi.mock("@nangohq/node", () => {
   class Nango {
     serverUrl = "https://nango.invalid";
     secretKey = "test-secret";
@@ -43,8 +47,23 @@ vi.mock("@nangohq/node", () => {
     }
 
     async createIntegration({ provider, unique_key }: { provider: string; unique_key: string }) {
+      mutations.push("create");
+      beforeCreate(unique_key, provider);
       if (!nangoServer.providers.includes(provider)) throw new Error("Unknown provider");
       integrations.set(unique_key, provider);
+    }
+
+    async updateIntegration() {
+      mutations.push("update");
+      throw new Error("invalid input");
+    }
+
+    async deleteIntegration(key: string) {
+      mutations.push("delete");
+      integrations.delete(key);
+      for (const id of tokens.keys()) {
+        if (id.startsWith(`${key}/`)) tokens.delete(id);
+      }
     }
 
     async getConnection(key: string, id: string) {
@@ -58,7 +77,11 @@ vi.mock("@nangohq/node", () => {
 
 afterEach(_resetNangoConfigStoreForTests);
 
-it("saves the first A2A server and authenticates a message with the retrieved token", async () => {
+beforeEach(() => {
+  beforeCreate.mockReset();
+  integrations.clear();
+  tokens.clear();
+  mutations.length = 0;
   const rows = new Map<string, unknown>();
   setNangoConfigStore({
     resolveEnvOverrides: () => ({ secretKey: "test-secret" }),
@@ -68,7 +91,28 @@ it("saves the first A2A server and authenticates a message with the retrieved to
     write: (id, value) => rows.set(id, value),
     delete: (id) => rows.delete(id),
   });
+});
 
+it("preserves the existing A2A integration and its credentials when the local index is empty", async () => {
+  const providerConfigKey = CINATRA_NANGO_PROVIDER_CONFIG_KEYS.a2aServer;
+  integrations.set(providerConfigKey, "private-api-bearer");
+  tokens.set(`${providerConfigKey}/existing`, "existing-token");
+  expect(listSavedNangoConnections("a2aServer")).toEqual([]);
+
+  await importNangoConnection({
+    connectorKey: "a2aServer",
+    providerConfigKey,
+    connectionId: "new",
+    credentials: { type: "API_KEY", apiKey: "new-token" },
+  });
+
+  expect(listSavedNangoConnections("a2aServer")).toMatchObject([{ connectionId: "new", providerConfigKey }]);
+  expect(tokens.get(`${providerConfigKey}/new`)).toBe("new-token");
+  expect(mutations).toEqual([]);
+  expect(tokens.get(`${providerConfigKey}/existing`)).toBe("existing-token");
+});
+
+it("saves the first A2A server and authenticates a message with the retrieved token", async () => {
   const baseUrl = "https://agent.invalid";
   const token = "test-agent-token";
   const connectionId = "agent-1";
@@ -118,4 +162,40 @@ it("saves the first A2A server and authenticates a message with the retrieved to
   const client = await createExternalA2AClient({ agentUrl: baseUrl, credentials, fetchImpl });
   await expect(client.sendTask("Hello")).resolves.toMatchObject({ id: "task-1" });
   expect(messageAuthorization).toBe(`Bearer ${token}`);
+});
+
+function createError(field: string, message: string) {
+  const errors = [{ code: "invalid_string", message, path: [field] }];
+  return Object.assign(new Error("Request failed with status code 400"), {
+    response: { status: 400, data: { error: { code: "invalid_body", errors } } },
+  });
+}
+
+const a2aImport = {
+  connectorKey: "a2aServer",
+  providerConfigKey: CINATRA_NANGO_PROVIDER_CONFIG_KEYS.a2aServer,
+  connectionId: "new",
+  credentials: { type: "API_KEY", apiKey: "new-token" },
+} as const;
+
+it("saves the connection when another importer creates the A2A integration first", async () => {
+  beforeCreate.mockImplementationOnce((key, provider) => {
+    integrations.set(key, provider);
+    throw createError("uniqueKey", "Unique key already exists");
+  });
+
+  await importNangoConnection(a2aImport);
+
+  expect(mutations).toEqual(["create"]);
+  expect(tokens.get(`${a2aImport.providerConfigKey}/new`)).toBe("new-token");
+  expect(listSavedNangoConnections("a2aServer")).toMatchObject([{ connectionId: "new" }]);
+});
+
+it("propagates an invalid provider error without saving the A2A connection", async () => {
+  const error = createError("provider", "Invalid provider");
+  beforeCreate.mockImplementationOnce(() => { throw error; });
+
+  await expect(importNangoConnection(a2aImport)).rejects.toBe(error);
+  expect(tokens.size).toBe(0);
+  expect(listSavedNangoConnections("a2aServer")).toEqual([]);
 });

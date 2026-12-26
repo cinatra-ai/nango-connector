@@ -817,6 +817,35 @@ export async function ensureNangoIntegration(input: {
   }
 }
 
+// A2A credentials can exist in Nango before the local index has any pointers.
+export async function createNangoIntegrationIfMissing(input: {
+  provider: string;
+  providerConfigKey: string;
+  displayName: string;
+}) {
+  if (!isNangoConfigured()) return null;
+
+  const nango = getNangoClient();
+  const { configs } = await nango.listIntegrations();
+  if (configs.some((integration) => integration.unique_key === input.providerConfigKey)) {
+    return input.providerConfigKey;
+  }
+
+  try {
+    await nango.createIntegration({
+      provider: input.provider,
+      unique_key: input.providerConfigKey,
+      display_name: input.displayName,
+    });
+  } catch (error) {
+    // Another importer may have created the integration since we listed it.
+    if (!getNangoErrorMessage(error, "").toLowerCase().includes("unique key already exists")) {
+      throw error;
+    }
+  }
+  return input.providerConfigKey;
+}
+
 export async function importNangoConnection(input: {
   connectorKey?: NangoConnectorKey;
   providerConfigKey: string;

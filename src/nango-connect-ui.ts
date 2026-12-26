@@ -2,6 +2,7 @@ import { NANGO_CONNECTOR_DEFINITIONS } from "./nango-connectors";
 import {
   CINATRA_NANGO_PROVIDER_CONFIG_KEYS,
   buildNangoUserEndUserId,
+  createNangoIntegrationIfMissing,
   ensureNangoIntegration,
   fetchGoogleUserinfoProfile,
   getNangoClient,
@@ -291,7 +292,7 @@ export async function ensureNangoConnectorIntegration(connectorKey: NangoConnect
       });
     // A2A imports store the bearer token in credentials.apiKey and the URL in metadata.baseUrl.
     case "a2aServer":
-      return ensureNangoIntegration({
+      return createNangoIntegrationIfMissing({
         provider: "private-api-bearer",
         providerConfigKey: definition.providerConfigKey,
         displayName: connectDisplayName,

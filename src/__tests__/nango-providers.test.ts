@@ -9,11 +9,13 @@ import { nangoServer } from "./fixtures/nango-server";
 
 vi.mock("../nango", async (importOriginal) => {
   const oauth = async () => ({ clientId: "test-id", clientSecret: "test-secret" });
+  const recordIntegration = vi.fn();
   return {
     ...await importOriginal<typeof import("../nango")>(),
     getNangoGoogleOAuthClientCredentials: oauth,
     getNangoOAuth2IntegrationCredentials: oauth,
-    ensureNangoIntegration: vi.fn(),
+    ensureNangoIntegration: recordIntegration,
+    createNangoIntegrationIfMissing: recordIntegration,
   };
 });
 
