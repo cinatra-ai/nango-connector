@@ -842,6 +842,39 @@ export async function ensureNangoIntegration(input: {
   return input.providerConfigKey;
 }
 
+// A2A credentials can exist in Nango before the local index has any pointers.
+export async function createNangoIntegrationIfMissing(input: {
+  provider: string;
+  providerConfigKey: string;
+  displayName: string;
+}) {
+  if (!isNangoConfigured()) return null;
+
+  const nango = getNangoClient();
+  try {
+    const { configs } = await nango.listIntegrations();
+    if (configs.some((integration) => integration.unique_key === input.providerConfigKey)) {
+      return input.providerConfigKey;
+    }
+  } catch (error) {
+    throwNangoConnectError("listIntegrations", error);
+  }
+
+  try {
+    await nango.createIntegration({
+      provider: input.provider,
+      unique_key: input.providerConfigKey,
+      display_name: input.displayName,
+    });
+  } catch (error) {
+    // Another importer may have created the integration since we listed it.
+    if (!isTakenIntegrationKey(error)) {
+      throwNangoConnectError("createIntegration", error);
+    }
+  }
+  return input.providerConfigKey;
+}
+
 export async function importNangoConnection(input: {
   connectorKey?: NangoConnectorKey;
   providerConfigKey: string;
@@ -858,6 +891,12 @@ export async function importNangoConnection(input: {
 }) {
   if (!isNangoConfigured()) {
     return null;
+  }
+
+  if (input.connectorKey === "a2aServer") {
+    // A2A imports directly. Load the integration helper lazily because it imports this module.
+    const { ensureNangoConnectorIntegration } = await import("./nango-connect-ui");
+    await ensureNangoConnectorIntegration(input.connectorKey);
   }
 
   const nango = getNangoClient();
