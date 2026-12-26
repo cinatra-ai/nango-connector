@@ -125,29 +125,6 @@ const EMPTY_NANGO_CONNECTION_STORE: NangoConnectionStore = {
   },
 };
 
-function getNangoErrorMessage(error: unknown, fallback: string) {
-  if (!error || typeof error !== "object") {
-    return fallback;
-  }
-
-  const candidate = error as {
-    message?: string;
-    response?: {
-      data?: {
-        error?: {
-          message?: string;
-          errors?: Array<{ message?: string }>;
-        };
-      };
-    };
-  };
-
-  const nestedError = candidate.response?.data?.error;
-  const nestedMessage = nestedError?.errors?.find((entry) => entry?.message)?.message ?? nestedError?.message;
-
-  return nestedMessage || candidate.message || fallback;
-}
-
 // One-shot legacy-key SANITIZATION. Earlier, the central hub's
 // `saveNangoConnectionAction` wrote credentials to the dead `nango_connection`
 // connector-config key, which NO reader ever consumed (every reader uses the
@@ -704,7 +681,8 @@ const CONNECTION_CODES = new Set([
 /** Nango errors can echo credentials. Keep only the fields callers classify. */
 export function throwNangoConnectError(
   operation: "getIntegration" | "listIntegrations" | "updateIntegration"
-    | "createIntegration" | "createReconnectSession" | "createConnectSession",
+    | "createIntegration" | "createReconnectSession" | "createConnectSession"
+    | "importConnection" | "fetchGoogleUserinfoProfile" | "deleteConnection",
   error: unknown,
 ): never {
   const rawStatus = readErrorStatus(error);
@@ -883,15 +861,20 @@ export async function importNangoConnection(input: {
   }
 
   const nango = getNangoClient();
-  const response = await nango.http.post(`${nango.serverUrl}/connections`, {
-    provider_config_key: input.providerConfigKey,
-    connection_id: input.connectionId,
-    credentials: input.credentials,
-    ...(input.metadata ? { metadata: input.metadata } : {}),
-    ...(input.connectionConfig ? { connection_config: input.connectionConfig } : {}),
-    ...(input.endUser ? { end_user: input.endUser } : {}),
-    ...(input.tags ? { tags: input.tags } : {}),
-  }, { headers: { Authorization: `Bearer ${nango.secretKey}` } });
+  let response;
+  try {
+    response = await nango.http.post(`${nango.serverUrl}/connections`, {
+      provider_config_key: input.providerConfigKey,
+      connection_id: input.connectionId,
+      credentials: input.credentials,
+      ...(input.metadata ? { metadata: input.metadata } : {}),
+      ...(input.connectionConfig ? { connection_config: input.connectionConfig } : {}),
+      ...(input.endUser ? { end_user: input.endUser } : {}),
+      ...(input.tags ? { tags: input.tags } : {}),
+    }, { headers: { Authorization: `Bearer ${nango.secretKey}` } });
+  } catch (error) {
+    throwNangoConnectError("importConnection", error);
+  }
 
   if (input.connectorKey) {
     // Schema-driven `multiple` lookup avoids silently overwriting
@@ -995,13 +978,18 @@ export async function fetchGoogleUserinfoProfile(
   }
 
   const nango = getNangoClient();
-  const response = await nango.get({
-    baseUrlOverride: GOOGLE_USERINFO_BASE_URL,
-    endpoint: GOOGLE_USERINFO_ENDPOINT,
-    providerConfigKey,
-    connectionId,
-    retries: 1,
-  });
+  let response;
+  try {
+    response = await nango.get({
+      baseUrlOverride: GOOGLE_USERINFO_BASE_URL,
+      endpoint: GOOGLE_USERINFO_ENDPOINT,
+      providerConfigKey,
+      connectionId,
+      retries: 1,
+    });
+  } catch (error) {
+    throwNangoConnectError("fetchGoogleUserinfoProfile", error);
+  }
 
   return response.data;
 }
@@ -1078,6 +1066,6 @@ export async function deleteNangoConnectionStrict(
     if (readErrorStatus(error) === 404) {
       return;
     }
-    throw new Error(getNangoErrorMessage(error, "Nango connection delete failed."));
+    throwNangoConnectError("deleteConnection", error);
   }
 }
