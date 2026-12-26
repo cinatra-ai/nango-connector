@@ -417,6 +417,18 @@ export async function createNangoConnectSession(input: {
   return session.data.token;
 }
 
+type ConnectionOwner = Pick<SavedNangoConnection, "connectionId" | "scope" | "userId">;
+
+/** The same connections, each with the same owner: the installation or one person. */
+function sameConnections(a: ConnectionOwner[], b: ConnectionOwner[]) {
+  const keys = (entries: ConnectionOwner[]) =>
+    entries
+      .map(({ connectionId, scope, userId }) => JSON.stringify([connectionId, scope === "user" ? [userId] : "app"]))
+      .sort()
+      .join();
+  return keys(a) === keys(b);
+}
+
 export async function saveNangoConnectorConnection(input: {
   connectorKey: NangoConnectorKey;
   providerConfigKey: string;
@@ -451,12 +463,9 @@ export async function saveNangoConnectorConnection(input: {
     );
   }
 
-  const replacedIds = (entries = listSavedNangoConnections(input.connectorKey)) =>
-    entries
-      .filter((entry) => replacesNangoConnection(entry, input, definition.multiple))
-      .map((entry) => entry.connectionId)
-      .sort();
-  const before = replacedIds(existing);
+  const replaced = (entries = listSavedNangoConnections(input.connectorKey)) =>
+    entries.filter((entry) => replacesNangoConnection(entry, input, definition.multiple));
+  const before = replaced(existing);
 
   const connection = await getNangoConnection(input.providerConfigKey, input.connectionId, {
     forceRefresh: false,
@@ -495,9 +504,8 @@ export async function saveNangoConnectorConnection(input: {
       })
     : {};
 
-  const now = replacedIds();
-  const sameConnection = now.length === 1 && now[0] === input.connectionId;
-  if (!sameConnection && (now.length !== before.length || now.some((id, i) => id !== before[i]))) {
+  const now = replaced();
+  if (!sameConnections(now, before) && !sameConnections(now, [input])) {
     throw new Error("The connection was changed or disconnected meanwhile. Nothing was saved. Try again.");
   }
 

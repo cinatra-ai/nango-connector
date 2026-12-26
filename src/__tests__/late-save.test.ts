@@ -123,6 +123,20 @@ describe.each([undefined, "alice"])("OpenAI save for %s", (userId) => {
   });
 });
 
+describe.each(["dialog", "webhook"])("%s for a connection whose owner changes", (route) => {
+  it.each([
+    [undefined, "alice"], ["alice", "bob"], ["alice", undefined],
+  ])("respects the change from %s to %s", async (before, after) => {
+    await dialog("same", before);
+    const finish = await pause(() => route === "dialog" ? dialog("same", before) : webhook("same"));
+    expect(await dialog("same", after)).toMatchObject(success);
+    const saved = listSavedNangoConnections("openai");
+    expect(saved).toMatchObject([{ connectionId: "same", scope: after ? "user" : "app", userId: after }]);
+    expect(await finish()).toEqual(route === "dialog" ? conflict : ok);
+    expect(listSavedNangoConnections("openai")).toEqual(saved);
+  });
+});
+
 it("allows other LinkedIn accounts to change but respects removal of the refreshed account", async () => {
   const save = (id: string) => dialog(id, undefined, "linkedin");
   await save("one");
