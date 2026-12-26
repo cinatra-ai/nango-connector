@@ -12,6 +12,7 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
+    "./connect-window": "./src/connect-window.ts",
     "./register": "./src/register.ts"
   },
   "scripts": {

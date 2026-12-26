@@ -1,13 +1,5 @@
-// The serverEntry STATIC import graph must stay LEAF-ONLY (cinatra#151):
-// `register(ctx)` activates UNGUARDED on every boot path (nango is a
-// systemExtension), so its module-eval graph must never pull
-//   - the package index (whose `@cinatra-ai/sdk-ui/nango` VALUE re-export and
-//     React components belong to the page graph, not activation),
-//   - `./actions.ts` (the "use server" SDK-slot build site — the register
-//     path injects the host action guard instead), or
-//   - ANY host `@/` module (the post-cutover sweep removed the skew-window
-//     fallbacks; the injected config store + the capability-resolved
-//     materializer dispatch are the ONLY persistence/materialization paths).
+// Registration runs on every boot. Keep the package index (which exports
+// React components), server actions and host modules out of its static imports.
 
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
