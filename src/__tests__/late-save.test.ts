@@ -176,3 +176,31 @@ it.each([true, false])("saves under the named connector when the record names an
   );
   expect(listSavedNangoConnections("github")).toEqual([record]);
 });
+
+describe.each([
+  ["alice", "bob"], ["alice", undefined], [undefined, "alice"],
+])("a connection saved for %s", (owner, other) => {
+  beforeEach(async () => {
+    await dialog("same", owner);
+    lookup.mockClear();
+  });
+
+  it(`is refused to ${other} before anything is asked`, async () => {
+    const saved = listSavedNangoConnections("openai");
+    expect(await dialog("same", other)).toEqual({
+      status: 400,
+      body: { error: other ? "You can only reconnect your own connection." : "This connection cannot be reconnected." },
+    });
+    expect(lookup).not.toHaveBeenCalled();
+    expect(listSavedNangoConnections("openai")).toEqual(saved);
+  });
+
+  it.each(["dialog", "webhook"])("stays with its owner on a %s save", async (route) => {
+    lookup.mockResolvedValueOnce({ metadata: { source: "again" } });
+    if (route === "dialog") expect(await dialog("same", owner)).toMatchObject(success);
+    else expect(await webhook("same")).toEqual(ok);
+    expect(listSavedNangoConnections("openai")).toMatchObject([
+      { connectionId: "same", scope: owner ? "user" : "app", userId: owner, metadata: { source: "again" } },
+    ]);
+  });
+});

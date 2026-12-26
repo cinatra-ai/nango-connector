@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Fixed: the connect dialog saves an already saved connection again only for its owner, as for a reconnect.
 - Fixed: a late dialog or webhook save no longer restores a disconnected connection or overwrites a newer one.
 - Added: `./connect-window` exports `openConnectWindow` to open the connect window and report connections, errors and closure.
 - Removed: the package index no longer re-exports `NangoUserConnectButton`, `NangoUserConnectCard` or `NangoManagedApiCard` from `@cinatra-ai/sdk-ui/nango`.

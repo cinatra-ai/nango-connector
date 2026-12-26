@@ -11,6 +11,7 @@ import {
   isNangoConfigured,
   listSavedNangoConnections,
   replacesNangoConnection,
+  requireNangoConnectionOwner,
   saveNangoConnectionRecord,
   throwNangoConnectError,
   type NangoConnectorKey,
@@ -344,42 +345,9 @@ export async function createNangoConnectSession(input: {
   const nango = getNangoClient();
 
   if (input.reconnectConnectionId) {
-    // CWE-863: a reconnect token
-    // lets the caller complete OAuth and rebind the named connection. Bind it to
-    // the existing connection's owner BEFORE minting the token — the Cinatra
-    // store is the authorization source (Nango is a consistency check only).
-    const scope = input.scope ?? "app";
-    if (scope === "user") {
-      // User scope requires an authenticated owner and an exact match against
-      // one of the caller's OWN saved connection ids.
-      if (!input.userId) {
-        throw new Error("Sign in again before reconnecting a user connection.");
-      }
-      const owned = listSavedNangoConnections(input.connectorKey, {
-        scope: "user",
-        userId: input.userId,
-      });
-      const ownsConnection = owned.some(
-        (entry) => entry.connectionId === input.reconnectConnectionId,
-      );
-      if (!ownsConnection) {
-        throw new Error("You can only reconnect your own connection.");
-      }
-    } else {
-      // App/unset scope: app connections are not user-owned, so a user filter
-      // cannot authorize them. Require app-scope authority — proven here by an
-      // exact match against an existing app-saved connection id (the caller's
-      // app/admin authority is enforced upstream at the host route, #266). If no
-      // app-saved connection matches, fail closed rather than minting a token
-      // for an arbitrary connection id.
-      const appSaved = listSavedNangoConnections(input.connectorKey, { scope: "app" });
-      const matchesAppConnection = appSaved.some(
-        (entry) => entry.connectionId === input.reconnectConnectionId,
-      );
-      if (!matchesAppConnection) {
-        throw new Error("This connection cannot be reconnected.");
-      }
-    }
+    requireNangoConnectionOwner(
+      listSavedNangoConnections(input.connectorKey), input.reconnectConnectionId, input, "reconnect",
+    );
 
     try {
       const reconnect = await nango.createReconnectSession({
@@ -467,6 +435,9 @@ export async function saveNangoConnectorConnection(input: {
 
   const replaced = (entries = listSavedNangoConnections(input.connectorKey)) =>
     entries.filter((entry) => replacesNangoConnection(input.connectorKey, entry, input, definition.multiple));
+  const requireOwner = () =>
+    requireNangoConnectionOwner(listSavedNangoConnections(input.connectorKey), input.connectionId, input, "save");
+  requireOwner();
   const before = replaced(existing);
 
   const connection = await getNangoConnection(input.providerConfigKey, input.connectionId, {
@@ -510,6 +481,7 @@ export async function saveNangoConnectorConnection(input: {
   if (!sameConnections(now, before) && !sameConnections(now, [input])) {
     throw new Error("The connection was changed or disconnected meanwhile. Nothing was saved. Try again.");
   }
+  requireOwner();
 
   await saveNangoConnectionRecord(
     input.connectorKey,
