@@ -101,12 +101,6 @@ export const CINATRA_NANGO_CONNECTION_IDS = {
 // and a read without a person returns it.
 const SINGLE_CONNECTION_CONNECTOR_KEYS: ReadonlySet<NangoConnectorKey> = new Set(["github"]);
 
-function getConnectorKeysForProviderConfigKey(providerConfigKey: string): NangoConnectorKey[] {
-  return (Object.entries(CINATRA_NANGO_PROVIDER_CONFIG_KEYS) as Array<[NangoConnectorKey, string]>)
-    .filter(([, value]) => value === providerConfigKey)
-    .map(([key]) => key);
-}
-
 const NANGO_CONNECTOR_ID = "nango";
 const NANGO_CONNECTIONS_CONNECTOR_ID = "nango_connections";
 
@@ -674,29 +668,81 @@ type NangoOAuth2IntegrationCredentials = {
   scopes?: string;
 };
 
-export async function getNangoIntegration(providerConfigKey: string) {
+function readErrorStatus(error: unknown): number | undefined {
+  if (!error || typeof error !== "object") return undefined;
+  const candidate = error as { response?: { status?: number }; status?: number };
+  return candidate.response?.status ?? candidate.status;
+}
+
+const CONNECTION_CODES = new Set([
+  "ECONNREFUSED", "ECONNRESET", "ECONNABORTED", "ETIMEDOUT", "EPIPE",
+  "ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH",
+  "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT", "UND_ERR_SOCKET",
+]);
+
+/** Nango errors can echo credentials. Keep only the fields callers classify. */
+export function throwNangoConnectError(
+  operation: "getIntegration" | "listIntegrations" | "updateIntegration"
+    | "createIntegration" | "createReconnectSession" | "createConnectSession",
+  error: unknown,
+): never {
+  const rawStatus = readErrorStatus(error);
+  const status = rawStatus !== undefined && Number.isInteger(rawStatus) && rawStatus >= 100 && rawStatus <= 599
+    ? rawStatus : undefined;
+  const source = error as { code?: unknown; cause?: { code?: unknown } } | null;
+  const code = [source?.code, source?.cause?.code].find(
+    (value): value is string => typeof value === "string" && CONNECTION_CODES.has(value),
+  );
+  console.error("[nango-connector] connection service failure:", JSON.stringify({ operation, status: status ?? null, code: code ?? null }));
+  const failure = new Error(
+    "The connection service (Nango) could not be reached or did not accept the request. Check that it is running and that this instance uses its secret key, then try again.",
+  );
+  if (status !== undefined) Object.assign(failure, { status });
+  if (code !== undefined) Object.assign(failure, { code });
+  throw failure;
+}
+
+/** Null only when the service has no such integration. A failed read throws; its
+ * text names no cause, because an error of the service can echo what was sent. */
+async function readNangoIntegration(providerConfigKey: string) {
   if (!isNangoConfigured()) {
     return null;
   }
 
-  const nango = getNangoClient();
-
   try {
-    const integration = await nango.getIntegration(
+    const integration = await getNangoClient().getIntegration(
       { uniqueKey: providerConfigKey },
       { include: ["credentials"] },
     );
 
     return integration.data ?? null;
-  } catch {
-    return null;
+  } catch (error) {
+    if (readErrorStatus(error) === 404) return null;
+    throwNangoConnectError("getIntegration", error);
   }
 }
 
+export async function getNangoIntegration(providerConfigKey: string) {
+  return readNangoIntegration(providerConfigKey).catch(() => null);
+}
+
+/**
+ * The client of an integration, or null when there is none and also when the
+ * service cannot be read. The settings of other connectors call this and show
+ * their stored values while the service is down, so it does not throw. Use
+ * `readNangoOAuth2IntegrationCredentials` where a missing client is a decision.
+ */
 export async function getNangoOAuth2IntegrationCredentials(
   providerConfigKey: string,
 ): Promise<NangoOAuth2IntegrationCredentials | null> {
-  const integration = await getNangoIntegration(providerConfigKey);
+  return readNangoOAuth2IntegrationCredentials(providerConfigKey).catch(() => null);
+}
+
+/** The same, but a service that cannot be read is an error, not a missing client. */
+export async function readNangoOAuth2IntegrationCredentials(
+  providerConfigKey: string,
+): Promise<NangoOAuth2IntegrationCredentials | null> {
+  const integration = await readNangoIntegration(providerConfigKey);
   const credentials = integration?.credentials;
 
   if (!credentials || credentials.type !== "OAUTH2") {
@@ -711,31 +757,44 @@ export async function getNangoOAuth2IntegrationCredentials(
   };
 }
 
+const isFilled = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
+
 /**
- * Google OAuth *client* credentials (clientId/clientSecret), resolved the SAME
- * way as `@cinatra-ai/google-oauth-connection`'s `getGoogleOAuthSettings`: the
- * Nango integration credentials are the source of truth, with the DB
- * `"google_oauth"` connector-config as a resilience fallback across Nango
- * restarts. Inlined here from nango's OWN exports so the connector's OAuth
- * connect UI no longer imports `@cinatra-ai/google-oauth-connection` (SDK-only
- * decouple). INVARIANT: this + `getGoogleOAuthSettings` must stay in
- * sync on the `"google_oauth"` config key and the Nango-first precedence.
+ * The Google client that Connect gives to an integration. The stored client (the
+ * `"google_oauth"` connector-config row) counts when it is complete. The service
+ * holds a copy of it, and an older copy must not come back on Connect. The copy
+ * is asked only while no complete client is stored. The two are never mixed: an
+ * id with the secret of another client is no client.
  */
 export async function getNangoGoogleOAuthClientCredentials(): Promise<{
   clientId?: string;
   clientSecret?: string;
 }> {
-  const nangoCredentials = await getNangoOAuth2IntegrationCredentials(
-    CINATRA_NANGO_PROVIDER_CONFIG_KEYS.googleOAuth,
-  );
-  const stored = getNangoConfigStore().read<{ clientId?: string; clientSecret?: string }>(
+  const stored = getNangoConfigStore().read<{ clientId?: unknown; clientSecret?: unknown }>(
     "google_oauth",
     {},
   );
-  return {
-    clientId: nangoCredentials?.clientId ?? stored.clientId,
-    clientSecret: nangoCredentials?.clientSecret ?? stored.clientSecret,
-  };
+  if (isFilled(stored.clientId) && isFilled(stored.clientSecret)) {
+    return { clientId: stored.clientId, clientSecret: stored.clientSecret };
+  }
+  const held = await readNangoOAuth2IntegrationCredentials(CINATRA_NANGO_PROVIDER_CONFIG_KEYS.googleOAuth);
+  return { clientId: held?.clientId, clientSecret: held?.clientSecret };
+}
+
+function isTakenIntegrationKey(error: unknown): boolean {
+  const response = (error as { response?: {
+    status?: unknown;
+    data?: { error?: { code?: unknown; errors?: unknown } };
+  } } | null)?.response;
+  const detail = response?.data?.error;
+  if (response?.status !== 400 || detail?.code !== "invalid_body" || !Array.isArray(detail.errors)) {
+    return false;
+  }
+  // Nango reports a collision on uniqueKey, but validates the body field as unique_key.
+  return detail.errors.some((entry) => {
+    const path = entry?.path;
+    return Array.isArray(path) && path.length === 1 && path[0] === "uniqueKey";
+  });
 }
 
 export async function ensureNangoIntegration(input: {
@@ -749,72 +808,39 @@ export async function ensureNangoIntegration(input: {
   }
 
   const nango = getNangoClient();
-  const integrations = await nango.listIntegrations();
-  const existing = integrations.configs.find((integration) => integration.unique_key === input.providerConfigKey);
+  let existing: boolean;
+  try {
+    const integrations = await nango.listIntegrations();
+    existing = integrations.configs.some((integration) => integration.unique_key === input.providerConfigKey);
+  } catch (error) {
+    throwNangoConnectError("listIntegrations", error);
+  }
 
   const body = {
-    provider: input.provider,
-    unique_key: input.providerConfigKey,
     display_name: input.displayName,
     ...(input.credentials ? { credentials: input.credentials } : {}),
   };
 
-  try {
-    if (existing) {
-      const updateBody = {
-        display_name: input.displayName,
-        ...(input.credentials ? { credentials: input.credentials } : {}),
-      };
-
-      try {
-        await nango.updateIntegration({ uniqueKey: input.providerConfigKey }, updateBody);
-      } catch (updateError) {
-        const updateMessage = getNangoErrorMessage(updateError, "Unable to update the Nango integration.");
-
-        if (!updateMessage.toLowerCase().includes("invalid input")) {
-          throw updateError;
-        }
-
-        // Some Nango versions reject PATCH with display_name + credentials together.
-        // Try updating credentials alone via a raw HTTP request as a fallback.
-        if (input.credentials) {
-          try {
-            await nango.http.patch(
-              `${nango.serverUrl}/integrations/${input.providerConfigKey}`,
-              { credentials: input.credentials },
-              { headers: { Authorization: `Bearer ${nango.secretKey}` } },
-            );
-            return input.providerConfigKey;
-          } catch {
-            // Credentials-only PATCH also failed; fall through to delete+recreate.
-          }
-        }
-
-        const relatedConnectorKeys = getConnectorKeysForProviderConfigKey(input.providerConfigKey);
-        const hasSavedConnections = relatedConnectorKeys.some((connectorKey) => listSavedNangoConnections(connectorKey).length > 0);
-
-        if (!hasSavedConnections) {
-          await nango.deleteIntegration(input.providerConfigKey).catch(() => null);
-          await nango.createIntegration(body);
-        }
-
-        return input.providerConfigKey;
+  if (existing) {
+    try {
+      await nango.updateIntegration({ uniqueKey: input.providerConfigKey }, body);
+    } catch (error) {
+      throwNangoConnectError("updateIntegration", error);
+    }
+  } else {
+    try {
+      await nango.createIntegration({
+        provider: input.provider,
+        unique_key: input.providerConfigKey,
+        ...body,
+      });
+    } catch (error) {
+      if (input.credentials || !isTakenIntegrationKey(error)) {
+        throwNangoConnectError("createIntegration", error);
       }
-
-      return input.providerConfigKey;
     }
-
-    await nango.createIntegration(body);
-    return input.providerConfigKey;
-  } catch (error) {
-    const message = getNangoErrorMessage(error, "Unable to configure the Nango integration.");
-
-    if (message.toLowerCase().includes("unique key already exists") || message.toLowerCase().includes("invalid input")) {
-      return input.providerConfigKey;
-    }
-
-    throw new Error(message);
   }
+  return input.providerConfigKey;
 }
 
 export async function importNangoConnection(input: {
@@ -1027,13 +1053,8 @@ export async function deleteNangoConnectionStrict(
   try {
     await nango.deleteConnection(providerConfigKey, connectionId);
   } catch (error) {
-    const status =
-      error && typeof error === "object"
-        ? ((error as { response?: { status?: number } }).response?.status ??
-          (error as { status?: number }).status)
-        : undefined;
     // 404 / already-gone is success (idempotent).
-    if (status === 404) {
+    if (readErrorStatus(error) === 404) {
       return;
     }
     throw new Error(getNangoErrorMessage(error, "Nango connection delete failed."));

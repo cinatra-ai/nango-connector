@@ -17,7 +17,7 @@ vi.mock("../nango", async (importOriginal) => {
     ...actual,
     isNangoConfigured: vi.fn(() => true),
     ensureNangoIntegration: vi.fn(async (input: unknown) => input),
-    getNangoOAuth2IntegrationCredentials: vi.fn(async () => null),
+    readNangoOAuth2IntegrationCredentials: vi.fn(async () => null),
     getNangoGoogleOAuthClientCredentials: vi.fn(async () => ({})),
     getNangoClient: vi.fn(() => ({
       createReconnectSession: createReconnectSessionSpy,
