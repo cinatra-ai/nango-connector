@@ -10,8 +10,10 @@ import {
   getNangoOAuth2IntegrationCredentials,
   isNangoConfigured,
   listSavedNangoConnections,
+  replacesNangoConnection,
   saveNangoConnectionRecord,
   type NangoConnectorKey,
+  type SavedNangoConnection,
 } from "./nango";
 import { getNangoConfigStore } from "./config-store";
 import { materializeNangoConnection } from "./connection-materializer";
@@ -422,7 +424,7 @@ export async function saveNangoConnectorConnection(input: {
   siteUrl?: string;
   scope?: "app" | "user";
   userId?: string;
-}) {
+}, existing?: SavedNangoConnection[]) {
   const definition = getNangoConnectorDefinition(input.connectorKey);
 
   // Refuse to materialize a local Nango pointer record for cinatra-native
@@ -448,6 +450,13 @@ export async function saveNangoConnectorConnection(input: {
       `Refusing connection save: providerConfigKey "${input.providerConfigKey}" does not match the declared key for ${definition.title}.`,
     );
   }
+
+  const replacedIds = (entries = listSavedNangoConnections(input.connectorKey)) =>
+    entries
+      .filter((entry) => replacesNangoConnection(entry, input, definition.multiple))
+      .map((entry) => entry.connectionId)
+      .sort();
+  const before = replacedIds(existing);
 
   const connection = await getNangoConnection(input.providerConfigKey, input.connectionId, {
     forceRefresh: false,
@@ -485,6 +494,12 @@ export async function saveNangoConnectorConnection(input: {
           fetchGoogleUserinfoProfile(input.providerConfigKey, input.connectionId),
       })
     : {};
+
+  const now = replacedIds();
+  const sameConnection = now.length === 1 && now[0] === input.connectionId;
+  if (!sameConnection && (now.length !== before.length || now.some((id, i) => id !== before[i]))) {
+    throw new Error("The connection was changed or disconnected meanwhile. Nothing was saved. Try again.");
+  }
 
   await saveNangoConnectionRecord(
     input.connectorKey,
