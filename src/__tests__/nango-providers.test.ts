@@ -14,6 +14,7 @@ vi.mock("../nango", async (importOriginal) => {
     ...await importOriginal<typeof import("../nango")>(),
     getNangoGoogleOAuthClientCredentials: oauth,
     getNangoOAuth2IntegrationCredentials: oauth,
+    readNangoOAuth2IntegrationCredentials: oauth,
     ensureNangoIntegration: recordIntegration,
     createNangoIntegrationIfMissing: recordIntegration,
   };
