@@ -497,6 +497,12 @@ export function requireNangoConnectionOwner(
   }
 }
 
+function requireOwnProviderConfigKey(connectorKey: NangoConnectorKey, providerConfigKey: string) {
+  if (providerConfigKey !== CINATRA_NANGO_PROVIDER_CONFIG_KEYS[connectorKey]) {
+    throw new Error("Refusing connection save: the connector and the provider config key do not belong together.");
+  }
+}
+
 // The ONE connection a read gets. A read that names a person gets that person's
 // own. A read that names no person gets the installation-wide one and never a
 // person's own, except for SINGLE_CONNECTION_CONNECTOR_KEYS.
@@ -586,6 +592,8 @@ export async function saveNangoConnectionRecord(
     connectorKey,
   };
 
+  requireOwnProviderConfigKey(connectorKey, normalized.providerConfigKey);
+  requireNangoConnectionOwner(existing, normalized.connectionId, normalized, "save");
   const kept = existing.filter(
     (entry) => !replacesNangoConnection(connectorKey, entry, normalized, options?.multiple),
   );
@@ -880,6 +888,15 @@ export async function importNangoConnection(input: {
 }) {
   if (!isNangoConfigured()) {
     return null;
+  }
+
+  if (input.connectorKey) requireOwnProviderConfigKey(input.connectorKey, input.providerConfigKey);
+  const keys = input.connectorKey
+    ? [input.connectorKey]
+    : (Object.keys(CINATRA_NANGO_PROVIDER_CONFIG_KEYS) as NangoConnectorKey[])
+        .filter((key) => CINATRA_NANGO_PROVIDER_CONFIG_KEYS[key] === input.providerConfigKey);
+  for (const key of keys) {
+    requireNangoConnectionOwner(listSavedNangoConnections(key), input.connectionId, { scope: "app" }, "save");
   }
 
   const nango = getNangoClient();

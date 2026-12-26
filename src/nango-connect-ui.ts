@@ -483,6 +483,17 @@ export async function saveNangoConnectorConnection(input: {
   }
   requireOwner();
 
+  // The service can leave out a field that is saved here, or give it empty. It then stays as it is.
+  const saved = now.find((entry) => entry.connectionId === input.connectionId);
+  const given = Object.entries(connection.metadata ?? {}).filter(([, value]) => value != null && value !== "");
+  const metadata = connection.metadata || saved?.metadata
+    ? { ...saved?.metadata, ...Object.fromEntries(given) }
+    : undefined;
+  const siteUrl = input.siteUrl?.trim();
+  if (input.connectorKey === "wordpress" && !siteUrl && !saved?.metadata?.siteUrl) {
+    throw new Error("Enter the WordPress site domain before connecting with Nango.");
+  }
+
   await saveNangoConnectionRecord(
     input.connectorKey,
     {
@@ -490,18 +501,12 @@ export async function saveNangoConnectorConnection(input: {
       providerConfigKey: input.providerConfigKey,
       displayName: isGoogleAccount
         ? accountIdentity.displayName
-        : (connection.end_user?.display_name ?? undefined),
-      email: isGoogleAccount ? accountIdentity.email : (connection.end_user?.email ?? undefined),
-      authMode: connection.credentials?.type,
+        : (connection.end_user?.display_name || saved?.displayName),
+      email: isGoogleAccount ? accountIdentity.email : (connection.end_user?.email || saved?.email),
+      authMode: connection.credentials?.type ?? saved?.authMode,
       scope: input.scope ?? "app",
       userId: input.scope === "user" ? input.userId : undefined,
-      metadata:
-        input.connectorKey === "wordpress"
-          ? {
-              ...(connection.metadata ?? {}),
-              ...(input.siteUrl?.trim() ? { siteUrl: input.siteUrl.trim() } : {}),
-            }
-          : (connection.metadata ?? undefined),
+      metadata: input.connectorKey === "wordpress" && siteUrl ? { ...metadata, siteUrl } : metadata,
     },
     {
       multiple: definition.multiple,
@@ -514,12 +519,7 @@ export async function saveNangoConnectorConnection(input: {
   // dispatched through the host's `nango-connection-materializer` capability
   // when `register(ctx)` bound it; a failure FAILS the save (inline semantics
   // preserved — see ./connection-materializer.ts).
-  if (input.connectorKey === "wordpress") {
-    const siteUrl = input.siteUrl?.trim();
-    if (!siteUrl) {
-      throw new Error("Enter the WordPress site domain before connecting with Nango.");
-    }
-
+  if (input.connectorKey === "wordpress" && siteUrl) {
     await materializeNangoConnection({
       connectorKey: "wordpress",
       providerConfigKey: input.providerConfigKey,

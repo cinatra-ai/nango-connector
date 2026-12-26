@@ -2,16 +2,18 @@ import { createHmac } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setNangoConfigStore } from "../config-store";
 import {
+  importNangoConnection,
   listSavedNangoConnections,
   removeNangoConnectionRecord,
   saveNangoConnectionRecord,
 } from "../nango";
 import { handleNangoConnectionSaveRequest, handleNangoWebhookRequest } from "../route-handlers";
 
-const lookup = vi.hoisted(() => vi.fn(async () => ({ metadata: { source: "current" } })));
+const lookup = vi.hoisted(() => vi.fn(async (): Promise<object> => ({ metadata: { source: "current" } })));
+const post = vi.hoisted(() => vi.fn(async () => ({ data: { ok: true } })));
 vi.mock("@nangohq/node", () => ({
   Nango: class {
-    http = { defaults: {} };
+    http = { defaults: {}, post };
   },
 }));
 vi.mock("server-only", () => ({}));
@@ -32,10 +34,10 @@ beforeEach(() => {
   });
 });
 
-function dialog(connectionId: string, userId?: string, connectorKey = "openai") {
+function dialog(connectionId: string, userId?: string, connectorKey = "openai", siteUrl?: string) {
   const body = JSON.stringify({
     connectorKey, connectionId, providerConfigKey: `cinatra-${connectorKey}`,
-    scope: userId ? "user" : "app",
+    scope: userId ? "user" : "app", siteUrl,
   });
   return handleNangoConnectionSaveRequest(new Request("https://local/save", { method: "POST", body }), { userId });
 }
@@ -169,7 +171,7 @@ it.each([true, false])("saves under the named connector when the record names an
   await dialog("bob's", "bob", "linkedin");
   await dialog("repository", undefined, "github");
   const [record] = listSavedNangoConnections("github");
-  await saveNangoConnectionRecord("linkedin", { ...record, connectionId: "new" }, { multiple });
+  await saveNangoConnectionRecord("linkedin", { ...record, connectionId: "new", providerConfigKey: "cinatra-linkedin" }, { multiple });
   const kept = multiple ? ["installation", "bob's", "new"] : ["bob's", "new"];
   expect(listSavedNangoConnections("linkedin")).toMatchObject(
     kept.map((connectionId) => ({ connectorKey: "linkedin", connectionId })),
@@ -202,5 +204,93 @@ describe.each([
     expect(listSavedNangoConnections("openai")).toMatchObject([
       { connectionId: "same", scope: owner ? "user" : "app", userId: owner, metadata: { source: "again" } },
     ]);
+  });
+});
+
+describe("every other save follows the same ownership rule", () => {
+  const record = { connectionId: "same", providerConfigKey: "cinatra-openai" };
+  const saved = () => listSavedNangoConnections("openai");
+  const owner = (userId?: string) => userId
+    ? { scope: "user" as const, userId }
+    : { scope: "app" as const };
+
+  it.each([
+    ["alice", "bob"], ["alice", undefined], [undefined, "alice"],
+  ])("refuses a connector's own save of a connection of %s for %s", async (before, after) => {
+    await saveNangoConnectionRecord("openai", { ...record, ...owner(before) });
+    const initial = structuredClone(saved());
+    const error = after ? "You can only reconnect your own connection." : "This connection cannot be reconnected.";
+    await expect(saveNangoConnectionRecord("openai", { ...record, ...owner(after) })).rejects.toThrow(error);
+    await expect(saveNangoConnectionRecord("openai", record, owner(after))).rejects.toThrow(error);
+    expect(saved()).toEqual(initial);
+  });
+
+  it.each([undefined, "alice"])("saves a connection of %s again for its owner", async (userId) => {
+    await saveNangoConnectionRecord("openai", { ...record, ...owner(userId) });
+    await saveNangoConnectionRecord("openai", { ...record, ...owner(userId), metadata: { source: "again" } });
+    expect(saved()).toMatchObject([{ ...record, ...owner(userId), metadata: { source: "again" } }]);
+  });
+
+  it.each(["import", "record"])("refuses a %s whose keys belong to two connectors", async (route) => {
+    await saveNangoConnectionRecord("openai", { ...record, ...owner("alice") });
+    const initial = structuredClone(saved());
+    await expect(route === "import"
+      ? importNangoConnection({ ...record, connectorKey: "apify", credentials: { type: "API_KEY", apiKey: "test" } })
+      : saveNangoConnectionRecord("apify", record)).rejects.toThrow("do not belong together");
+    expect(post).not.toHaveBeenCalled();
+    expect(saved()).toEqual(initial);
+    expect(listSavedNangoConnections("apify")).toEqual([]);
+  });
+
+  describe.each(["openai" as const, undefined])("import with connector key %s", (connectorKey) => {
+    const input = { ...record, connectorKey, credentials: { type: "API_KEY" as const, apiKey: "test" } };
+
+    it("refuses a personal connection before sending the request", async () => {
+      await saveNangoConnectionRecord("openai", { ...record, ...owner("alice") });
+      const initial = structuredClone(saved());
+      await expect(importNangoConnection(input)).rejects.toThrow("This connection cannot be reconnected.");
+      expect(post).not.toHaveBeenCalled();
+      expect(saved()).toEqual(initial);
+    });
+
+    it("imports a saved installation-wide connection", async () => {
+      await saveNangoConnectionRecord("openai", record);
+      expect(await importNangoConnection(input)).toEqual({ ok: true });
+      expect(post).toHaveBeenCalledTimes(1);
+      expect(saved()).toMatchObject([{ ...record, scope: "app" }]);
+    });
+  });
+});
+
+describe("a refresh", () => {
+  const full = {
+    metadata: { source: "current", note: "kept" },
+    end_user: { display_name: "Sample", email: "sample@example.com" }, credentials: { type: "OAUTH2" },
+  };
+
+  it.each(["dialog", "webhook"])("keeps what the service leaves out on a %s save", async (route) => {
+    lookup.mockResolvedValueOnce(full);
+    await dialog("same");
+    lookup.mockResolvedValueOnce({ metadata: { source: "again", note: "" }, end_user: { display_name: "", email: null } });
+    if (route === "dialog") expect(await dialog("same")).toMatchObject(success);
+    else expect(await webhook("same")).toEqual(ok);
+    expect(listSavedNangoConnections("openai")).toMatchObject([{
+      displayName: "Sample", email: "sample@example.com", authMode: "OAUTH2", metadata: { source: "again", note: "kept" },
+    }]);
+  });
+
+  it.each(["dialog", "webhook"])("keeps the saved site address on a %s save without one", async (route) => {
+    await dialog("site", undefined, "wordpress", "https://example.com");
+    lookup.mockResolvedValueOnce({});
+    if (route === "dialog") expect(await dialog("site", undefined, "wordpress")).toMatchObject(success);
+    else expect(await webhook("site", "wordpress")).toEqual(ok);
+    expect(listSavedNangoConnections("wordpress")).toMatchObject([{ metadata: { siteUrl: "https://example.com" } }]);
+  });
+
+  it("saves nothing without a site address", async () => {
+    expect(await dialog("site", undefined, "wordpress")).toEqual({
+      status: 400, body: { error: "Enter the WordPress site domain before connecting with Nango." },
+    });
+    expect(listSavedNangoConnections("wordpress")).toEqual([]);
   });
 });

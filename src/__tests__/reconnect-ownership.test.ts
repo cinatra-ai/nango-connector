@@ -28,6 +28,7 @@ vi.mock("../nango", async (importOriginal) => {
 
 import { createNangoConnectSession } from "../nango-connect-ui";
 import {
+  CINATRA_NANGO_PROVIDER_CONFIG_KEYS,
   clearNangoConnectionRecords,
   getPrimarySavedNangoConnection,
   getPrimarySavedNangoConnections,
@@ -150,7 +151,7 @@ describe("createNangoConnectSession — reconnect ownership (CWE-863)", () => {
 function savePersonal(userId: string, connectionId: string, connectorKey: NangoConnectorKey = "gmail") {
   return saveNangoConnectionRecord(
     connectorKey,
-    { connectionId, providerConfigKey: `cinatra-${connectorKey}`, scope: "user", userId },
+    { connectionId, providerConfigKey: CINATRA_NANGO_PROVIDER_CONFIG_KEYS[connectorKey], scope: "user", userId },
     { scope: "user", userId },
   );
 }
@@ -158,7 +159,7 @@ function savePersonal(userId: string, connectionId: string, connectorKey: NangoC
 function saveInstallationWide(connectionId: string, connectorKey: NangoConnectorKey = "gmail") {
   return saveNangoConnectionRecord(connectorKey, {
     connectionId,
-    providerConfigKey: `cinatra-${connectorKey}`,
+    providerConfigKey: CINATRA_NANGO_PROVIDER_CONFIG_KEYS[connectorKey],
   });
 }
 
