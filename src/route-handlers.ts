@@ -141,9 +141,8 @@ export async function handleNangoWebhookRequest(request: Request): Promise<Route
   // only re-affirm a pointer that already exists for this (connector,
   // connectionId), inheriting its recorded scope/userId. If no store entry
   // matches, ignore the save — the webhook never establishes new ownership.
-  const existing = listSavedNangoConnections(definition.key).find(
-    (entry) => entry.connectionId === body.connectionId,
-  );
+  const saved = listSavedNangoConnections(definition.key);
+  const existing = saved.find((entry) => entry.connectionId === body.connectionId);
   if (!existing) {
     return { body: { ok: true } };
   }
@@ -155,7 +154,7 @@ export async function handleNangoWebhookRequest(request: Request): Promise<Route
       connectionId: body.connectionId,
       scope: existing.scope ?? "app",
       ...(existing.scope === "user" ? { userId: existing.userId } : {}),
-    });
+    }, saved);
   } catch {
     // The frontend event flow is the primary local-dev path; webhook failures should not break the webhook.
   }

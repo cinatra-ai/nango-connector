@@ -452,6 +452,12 @@ export function listSavedNangoConnections(
   const store = readStoredNangoConnections();
   const allConnections = [...(store.connections[connectorKey] ?? [])];
 
+  return filterConnectionsByOwner(allConnections, options);
+}
+
+type ConnectionOwner = Pick<SavedNangoConnection, "scope" | "userId">;
+
+function filterConnectionsByOwner(allConnections: SavedNangoConnection[], options?: ConnectionOwner) {
   if (!options?.scope) {
     return allConnections;
   }
@@ -468,6 +474,27 @@ export function listSavedNangoConnections(
 
     return true;
   });
+}
+
+// Cinatra's saved connections determine who owns an id.
+export function requireNangoConnectionOwner(
+  entries: SavedNangoConnection[],
+  connectionId: string,
+  owner: ConnectionOwner,
+  action: "reconnect" | "save",
+) {
+  const saved = entries.filter((entry) => entry.connectionId === connectionId);
+  if (action === "save" && saved.length === 0) return;
+
+  const scope = owner.scope ?? "app";
+  if (scope === "user" && !owner.userId) {
+    throw new Error("Sign in again before reconnecting a user connection.");
+  }
+  if (!filterConnectionsByOwner(saved, { scope, userId: owner.userId }).length) {
+    throw new Error(scope === "user"
+      ? "You can only reconnect your own connection."
+      : "This connection cannot be reconnected.");
+  }
 }
 
 // The ONE connection a read gets. A read that names a person gets that person's
@@ -526,6 +553,20 @@ export function getPrimarySavedNangoConnections(
   return result as Record<NangoConnectorKey, SavedNangoConnection | null>;
 }
 
+export function replacesNangoConnection(
+  connectorKey: NangoConnectorKey,
+  entry: SavedNangoConnection,
+  next: Pick<SavedNangoConnection, "connectionId" | "scope" | "userId">,
+  multiple = false,
+) {
+  if (SINGLE_CONNECTION_CONNECTOR_KEYS.has(connectorKey) || entry.connectionId === next.connectionId) {
+    return true;
+  }
+  const scope = next.scope ?? "app";
+  if ((entry.scope ?? "app") !== scope) return false;
+  return scope === "user" ? entry.userId === next.userId : !multiple;
+}
+
 export async function saveNangoConnectionRecord(
   connectorKey: NangoConnectorKey,
   record: Omit<SavedNangoConnection, "connectorKey" | "connectedAt"> & { connectedAt?: string },
@@ -538,37 +579,17 @@ export async function saveNangoConnectionRecord(
   const store = readStoredNangoConnections();
   const existing = store.connections[connectorKey] ?? [];
   const normalized: SavedNangoConnection = {
-    connectorKey,
     connectedAt: record.connectedAt ?? new Date().toISOString(),
     scope: options?.scope ?? record.scope ?? "app",
     userId: options?.scope === "user" ? options.userId ?? record.userId : undefined,
     ...record,
+    connectorKey,
   };
 
-  const deduped = existing.filter((entry) => {
-    if (entry.connectionId === normalized.connectionId) {
-      return false;
-    }
-
-    const entryScope = entry.scope ?? "app";
-    const normalizedScope = normalized.scope ?? "app";
-    if (entryScope !== normalizedScope) {
-      return true;
-    }
-
-    if (normalizedScope === "user") {
-      return entry.userId !== normalized.userId;
-    }
-
-    // multiple=true: keep other app-scope entries (only the same connectionId is removed above).
-    // multiple=false (default): replace all app-scope entries with the new one.
-    return options?.multiple ?? false;
-  });
-  // `deduped` already dropped what this save replaces, so the entries of other
-  // people and of the installation stay.
-  store.connections[connectorKey] = SINGLE_CONNECTION_CONNECTOR_KEYS.has(connectorKey)
-    ? [normalized]
-    : [...deduped, normalized];
+  const kept = existing.filter(
+    (entry) => !replacesNangoConnection(connectorKey, entry, normalized, options?.multiple),
+  );
+  store.connections[connectorKey] = [...kept, normalized];
   writeStoredNangoConnections(store);
 }
 
