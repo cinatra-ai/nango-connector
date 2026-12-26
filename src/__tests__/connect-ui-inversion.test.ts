@@ -1,10 +1,9 @@
 // Parity pins for the connect-UI inversion (cinatra-ai/cinatra#151 Stage 1):
 // the four host reachbacks left `nango-connect-ui.ts`, and these tests pin
-// that the replacement chains reproduce the host semantics EXACTLY:
+// the behavior of their replacements:
 //   - github: integration credentials from nango's own reader (the same chain
 //     the host's getGitHubOAuthSettings used), fixed scope set, same error.
-//   - linkedin: Nango-first credentials with the DB `"linkedin"` row (via the
-//     injected store) as fallback — the host's getLinkedInAPISettings chain.
+//   - linkedin: a complete pair from Nango or the stored row.
 //   - wordpress/linkedin saves: BLOCKING materialization — a failure FAILS
 //     the save; linkedin user-scope saves do NOT materialize (parity).
 
@@ -99,7 +98,7 @@ describe("github integration credentials (host getGitHubOAuthSettings parity)", 
   });
 });
 
-describe("linkedin client credentials (host getLinkedInAPISettings parity)", () => {
+describe("linkedin client credentials", () => {
   it("prefers the nango integration credentials", async () => {
     vi.mocked(readNangoOAuth2IntegrationCredentials).mockResolvedValue({
       clientId: "li-nango-id",

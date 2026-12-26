@@ -99,6 +99,32 @@ describe("the Google client of Connect", () => {
   });
 });
 
+describe("the LinkedIn client of Connect", () => {
+  it("uses the stored pair when Nango holds only an id", async () => {
+    service.getIntegration.mockResolvedValue({ data: { credentials: { type: "OAUTH2", client_id: HELD.client_id } } });
+    rows.set("linkedin", STORED);
+    await ensureNangoConnectorIntegration("linkedin");
+    expect(written()).toEqual({ id: STORED.clientId, secret: STORED.clientSecret });
+  });
+
+  it("asks for the client when the id and secret come from different sources", async () => {
+    service.getIntegration.mockResolvedValue({ data: { credentials: { type: "OAUTH2", client_id: HELD.client_id } } });
+    rows.set("linkedin", { clientSecret: STORED.clientSecret });
+    await expect(ensureNangoConnectorIntegration("linkedin")).rejects.toThrow(
+      "Save the LinkedIn client ID and client secret first.",
+    );
+    expect(written()).toBeUndefined();
+    expect(service.patch).not.toHaveBeenCalled();
+    expect(service.deleteIntegration).not.toHaveBeenCalled();
+  });
+
+  it("prefers a complete pair from Nango", async () => {
+    rows.set("linkedin", STORED);
+    await ensureNangoConnectorIntegration("linkedin");
+    expect(written()).toEqual({ id: HELD.client_id, secret: HELD.client_secret });
+  });
+});
+
 describe("a service without the integration", () => {
   it.each([
     ["googleOAuth", "Save the Google OAuth client ID and client secret first."],
@@ -139,6 +165,34 @@ describe("a service that cannot be read", () => {
   it("stays a missing client for the other connectors that ask", async () => {
     service.getIntegration.mockRejectedValue(DOWN);
     expect(await getNangoOAuth2IntegrationCredentials("cinatra-github")).toBeNull();
+  });
+});
+
+describe("Connect without integration credentials", () => {
+  const existing = { configs: [{ unique_key: "cinatra-openai" }] };
+
+  it.each(["updateIntegration", "createIntegration"] as const)("accepts a duplicate key on %s", async (operation) => {
+    if (operation === "updateIntegration") service.listIntegrations.mockResolvedValue(existing);
+    service[operation].mockRejectedValue(new Error("unique key already exists"));
+    await expect(ensureNangoConnectorIntegration("openai")).resolves.toBe("cinatra-openai");
+    expect(service[operation]).toHaveBeenCalledOnce();
+    expect(service.deleteIntegration).not.toHaveBeenCalled();
+  });
+
+  it("rejects invalid input on create even without credentials", async () => {
+    service.createIntegration.mockRejectedValue(new Error("invalid input"));
+    await expect(ensureNangoConnectorIntegration("openai")).rejects.toThrow(FAILURE);
+    expectLog("createIntegration", null);
+  });
+
+  it("keeps a saved connection when only the display name was refused", async () => {
+    rows.set("nango_connections", { connections: { openai: [{ connectionId: "saved" }] } });
+    service.listIntegrations.mockResolvedValue(existing);
+    service.updateIntegration.mockRejectedValue(new Error("invalid input"));
+    await expect(ensureNangoConnectorIntegration("openai")).resolves.toBe("cinatra-openai");
+    expect(service.patch).not.toHaveBeenCalled();
+    expect(service.deleteIntegration).not.toHaveBeenCalled();
+    expect(service.createIntegration).not.toHaveBeenCalled();
   });
 });
 
@@ -201,36 +255,77 @@ describe("Connect with a stored Google client", () => {
     expectLog("listIntegrations", null, code);
   });
 
-  it.each(["invalid input", "unique key already exists"])("accepts %s on create", async (message) => {
-    service.createIntegration.mockRejectedValue({ response: { data: { error: { message } } } });
-    await expect(ensureNangoConnectorIntegration("gmail")).resolves.toBe("cinatra-gmail");
-    expect(console.error).not.toHaveBeenCalled();
-  });
-
-  it("retries invalid input with credentials alone", async () => {
-    service.listIntegrations.mockResolvedValue(existing);
-    service.updateIntegration.mockRejectedValue(new Error("invalid input"));
-    await expect(ensureNangoConnectorIntegration("gmail")).resolves.toBe("cinatra-gmail");
-    expect(service.patch).toHaveBeenCalledOnce();
+  it.each(["updateIntegration", "createIntegration"] as const)("rejects a duplicate key on %s", async (operation) => {
+    if (operation === "updateIntegration") service.listIntegrations.mockResolvedValue(existing);
+    service[operation].mockRejectedValue({
+      response: { status: 409, data: { error: { message: "unique key already exists" } } },
+    });
+    await expect(ensureNangoConnectorIntegration("gmail")).rejects.toMatchObject({ message: FAILURE, status: 409 });
+    expectLog(operation, 409);
+    expect(service.patch).not.toHaveBeenCalled();
     expect(service.deleteIntegration).not.toHaveBeenCalled();
   });
 
-  it.each(["deleteIntegration", "createIntegration"] as const)("hides a failed %s during replacement", async (operation) => {
+  const invalid = { response: { status: 400, data: { error: { message: "invalid input" } } } };
+
+  function refuseUpdate() {
     service.listIntegrations.mockResolvedValue(existing);
     service.updateIntegration.mockRejectedValue(new Error("invalid input"));
-    service.patch.mockRejectedValue(DOWN);
+  }
+
+  it("retries invalid input with credentials alone", async () => {
+    refuseUpdate();
+    await expect(ensureNangoConnectorIntegration("gmail")).resolves.toBe("cinatra-gmail");
+    expect(service.patch).toHaveBeenCalledOnce();
+    expect(service.patch.mock.calls[0]?.[1]).toStrictEqual({
+      credentials: service.updateIntegration.mock.calls[0]?.[1].credentials,
+    });
+    expect(service.deleteIntegration).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [503, false, DOWN],
+    [503, true, DOWN],
+    [400, true, invalid],
+  ] as const)("stops on patch status %i (saved connection: %s)", async (status, saved, failure) => {
+    refuseUpdate();
+    if (saved) rows.set("nango_connections", { connections: { gmail: [{ connectionId: "saved" }] } });
+    service.patch.mockRejectedValue(failure);
+    await expect(ensureNangoConnectorIntegration("gmail")).rejects.toMatchObject({ message: FAILURE, status });
+    expectLog("patchIntegration", status);
+    expect(service.deleteIntegration).not.toHaveBeenCalled();
+    expect(service.createIntegration).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("rejects invalid input on create (replacement: %s)", async (replacement) => {
+    if (replacement) {
+      refuseUpdate();
+      service.patch.mockRejectedValue(invalid);
+    }
+    service.createIntegration.mockRejectedValue(invalid);
+    await expect(ensureNangoConnectorIntegration("gmail")).rejects.toMatchObject({ message: FAILURE, status: 400 });
+    expectLog("createIntegration", 400);
+    expect(service.deleteIntegration).toHaveBeenCalledTimes(replacement ? 1 : 0);
+  });
+
+  it.each(["deleteIntegration", "createIntegration"] as const)("hides a failed %s during replacement", async (operation) => {
+    refuseUpdate();
+    service.patch.mockRejectedValue(invalid);
     service[operation].mockRejectedValue(DOWN);
     await expect(ensureNangoConnectorIntegration("gmail")).rejects.toMatchObject({ message: FAILURE, status: 503 });
     expectLog(operation, 503);
     if (operation === "deleteIntegration") expect(service.createIntegration).not.toHaveBeenCalled();
   });
 
-  it("creates the integration again when the old one is already gone", async () => {
-    service.listIntegrations.mockResolvedValue(existing);
-    service.updateIntegration.mockRejectedValue(new Error("invalid input"));
-    service.patch.mockRejectedValue(DOWN);
-    service.deleteIntegration.mockRejectedValue({ response: { status: 404 } });
+  it.each([false, true])("replaces a refused client without saved connections (already gone: %s)", async (gone) => {
+    refuseUpdate();
+    service.patch.mockRejectedValue(invalid);
+    if (gone) service.deleteIntegration.mockRejectedValue({ response: { status: 404 } });
     await expect(ensureNangoConnectorIntegration("gmail")).resolves.toBe("cinatra-gmail");
+    expect(service.deleteIntegration).toHaveBeenCalledWith("cinatra-gmail");
     expect(service.createIntegration).toHaveBeenCalledOnce();
+    expect(service.createIntegration.mock.calls[0]?.[0].credentials).toStrictEqual(
+      service.updateIntegration.mock.calls[0]?.[1].credentials,
+    );
   });
 });

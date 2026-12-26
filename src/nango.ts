@@ -688,7 +688,7 @@ const CONNECTION_CODES = new Set([
 
 /** Nango errors can echo credentials. Keep only the fields callers classify. */
 export function throwNangoConnectError(
-  operation: "getIntegration" | "listIntegrations" | "updateIntegration" | "deleteIntegration"
+  operation: "getIntegration" | "listIntegrations" | "updateIntegration" | "patchIntegration" | "deleteIntegration"
     | "createIntegration" | "createReconnectSession" | "createConnectSession",
   error: unknown,
 ): never {
@@ -832,10 +832,13 @@ export async function ensureNangoIntegration(input: {
     } catch (error) {
       const message = writeMessage(error);
       if (!message.includes("invalid input")) {
-        if (message.includes("unique key already exists")) return input.providerConfigKey;
+        if (!input.credentials && message.includes("unique key already exists")) return input.providerConfigKey;
         throwNangoConnectError("updateIntegration", error);
       }
     }
+
+    const hasSavedConnection = () => getConnectorKeysForProviderConfigKey(input.providerConfigKey)
+      .some((key) => listSavedNangoConnections(key).length > 0);
 
     // Some Nango versions only accept credentials on their own.
     if (input.credentials) {
@@ -846,13 +849,14 @@ export async function ensureNangoIntegration(input: {
           { headers: { Authorization: `Bearer ${nango.secretKey}` } },
         );
         return input.providerConfigKey;
-      } catch {
-        // Only replace an integration with no saved connections.
+      } catch (error) {
+        if (!writeMessage(error).includes("invalid input") || hasSavedConnection()) {
+          throwNangoConnectError("patchIntegration", error);
+        }
       }
+    } else if (hasSavedConnection()) {
+      return input.providerConfigKey;
     }
-
-    const related = getConnectorKeysForProviderConfigKey(input.providerConfigKey);
-    if (related.some((key) => listSavedNangoConnections(key).length > 0)) return input.providerConfigKey;
 
     try {
       await nango.deleteIntegration(input.providerConfigKey);
@@ -866,7 +870,7 @@ export async function ensureNangoIntegration(input: {
     await nango.createIntegration(body);
   } catch (error) {
     const message = writeMessage(error);
-    if (!message.includes("unique key already exists") && !message.includes("invalid input")) {
+    if (input.credentials || !message.includes("unique key already exists")) {
       throwNangoConnectError("createIntegration", error);
     }
   }

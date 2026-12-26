@@ -72,20 +72,9 @@ const YOUTUBE_NANGO_SCOPES = [
 ].join(",");
 
 /**
- * LinkedIn OAuth client credentials, resolved with the SAME precedence as the
- * host linkedin surface's settings reader: the Nango integration credentials
- * are the source of truth, with the DB `"linkedin"` connector-config row (via
- * the injected store) as the fallback when the service holds none. A service that
- * cannot be read stops Connect, so that an older row does not replace the client
- * it holds. Parity is test-pinned —
- * keep this chain in sync with the host's `getLinkedInAPISettings`.
- *
- * With `organizationPosting: true` on the row (a Community Management app),
- * only the row's pair counts: such an app is always a different LinkedIn app
- * from an OpenID one, and the admin form saves its pair together with the
- * flag. A complete row pair wins over the integration's pair; an incomplete
- * row pair gives no pair, so Connect stops before the PATCH instead of sending
- * the Community Management scopes with an older OpenID client.
+ * The host's getLinkedInAPISettings resolves each field separately. Connect
+ * takes a complete pair from Nango first, then from the stored row.
+ * Community Management scopes require the pair saved with the flag.
  */
 async function getLinkedInClientCredentials(): Promise<{
   clientId?: string;
@@ -117,11 +106,13 @@ async function getLinkedInClientCredentials(): Promise<{
   const nangoCredentials = await readNangoOAuth2IntegrationCredentials(
     CINATRA_NANGO_PROVIDER_CONFIG_KEYS.linkedin,
   );
-  return {
-    clientId: nangoCredentials?.clientId || storedClientId,
-    clientSecret: nangoCredentials?.clientSecret || storedClientSecret,
-    organizationPosting,
-  };
+  if (nangoCredentials?.clientId && nangoCredentials.clientSecret) {
+    return { clientId: nangoCredentials.clientId, clientSecret: nangoCredentials.clientSecret, organizationPosting };
+  }
+  if (storedClientId && storedClientSecret) {
+    return { clientId: storedClientId, clientSecret: storedClientSecret, organizationPosting };
+  }
+  return { organizationPosting };
 }
 
 export function getNangoConnectorDefinition(connectorKey: NangoConnectorKey) {
