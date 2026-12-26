@@ -452,6 +452,12 @@ export function listSavedNangoConnections(
   const store = readStoredNangoConnections();
   const allConnections = [...(store.connections[connectorKey] ?? [])];
 
+  return filterConnectionsByOwner(allConnections, options);
+}
+
+type ConnectionOwner = Pick<SavedNangoConnection, "scope" | "userId">;
+
+function filterConnectionsByOwner(allConnections: SavedNangoConnection[], options?: ConnectionOwner) {
   if (!options?.scope) {
     return allConnections;
   }
@@ -468,6 +474,27 @@ export function listSavedNangoConnections(
 
     return true;
   });
+}
+
+// Cinatra's saved connections determine who owns an id.
+export function requireNangoConnectionOwner(
+  entries: SavedNangoConnection[],
+  connectionId: string,
+  owner: ConnectionOwner,
+  action: "reconnect" | "save",
+) {
+  const saved = entries.filter((entry) => entry.connectionId === connectionId);
+  if (action === "save" && saved.length === 0) return;
+
+  const scope = owner.scope ?? "app";
+  if (scope === "user" && !owner.userId) {
+    throw new Error("Sign in again before reconnecting a user connection.");
+  }
+  if (!filterConnectionsByOwner(saved, { scope, userId: owner.userId }).length) {
+    throw new Error(scope === "user"
+      ? "You can only reconnect your own connection."
+      : "This connection cannot be reconnected.");
+  }
 }
 
 // The ONE connection a read gets. A read that names a person gets that person's
@@ -558,6 +585,7 @@ export async function saveNangoConnectionRecord(
     ...record,
   };
 
+  requireNangoConnectionOwner(existing, normalized.connectionId, normalized, "save");
   const kept = existing.filter(
     (entry) => !replacesNangoConnection(entry, normalized, options?.multiple),
   );
@@ -852,6 +880,14 @@ export async function importNangoConnection(input: {
 }) {
   if (!isNangoConfigured()) {
     return null;
+  }
+
+  const keys = input.connectorKey
+    ? [input.connectorKey]
+    : (Object.keys(CINATRA_NANGO_PROVIDER_CONFIG_KEYS) as NangoConnectorKey[])
+        .filter((key) => CINATRA_NANGO_PROVIDER_CONFIG_KEYS[key] === input.providerConfigKey);
+  for (const key of keys) {
+    requireNangoConnectionOwner(listSavedNangoConnections(key), input.connectionId, { scope: "app" }, "save");
   }
 
   const nango = getNangoClient();
