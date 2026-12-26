@@ -316,8 +316,8 @@ export async function ensureNangoConnectorIntegration(connectorKey: NangoConnect
     // Nango's catalog `drupal` template targets the wrong auth module). If the
     // deployed Nango rejects this provider string, fall back to
     // `private-api-key`. Connect UI is NOT used; the token + site URL are
-    // collected by /connectors/drupal and saved via importNangoConnection
-    // server-side.
+    // collected at /connectors/cinatra-ai/drupal-mcp-connector/setup
+    // and saved via importNangoConnection server-side.
     case "drupal":
       return ensureNangoIntegration({
         provider: "private-api-bearer",
