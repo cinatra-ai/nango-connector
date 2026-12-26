@@ -11,6 +11,7 @@ import {
   isNangoConfigured,
   listSavedNangoConnections,
   saveNangoConnectionRecord,
+  throwNangoConnectError,
   type NangoConnectorKey,
 } from "./nango";
 import { getNangoConfigStore } from "./config-store";
@@ -387,34 +388,42 @@ export async function createNangoConnectSession(input: {
       }
     }
 
-    const reconnect = await nango.createReconnectSession({
-      connection_id: input.reconnectConnectionId,
-      integration_id: definition.providerConfigKey,
-    });
+    try {
+      const reconnect = await nango.createReconnectSession({
+        connection_id: input.reconnectConnectionId,
+        integration_id: definition.providerConfigKey,
+      });
 
-    return reconnect.data.token;
+      return reconnect.data.token;
+    } catch (error) {
+      throwNangoConnectError("createReconnectSession", error);
+    }
   }
 
-  const session = await nango.createConnectSession({
-    allowed_integrations: [definition.providerConfigKey],
-    end_user: {
-      id:
-        input.scope === "user" && input.userId
-          ? buildNangoUserEndUserId(input.userId)
-          : "cinatra-local-user",
-      display_name:
-        input.scope === "user" ? input.userDisplayName || input.userEmail || "Cinatra User" : "Cinatra User",
-      ...(input.scope === "user" && input.userEmail ? { email: input.userEmail } : {}),
-    },
-    tags: {
-      connector_key: input.connectorKey,
-      app: "cinatra",
-      scope: input.scope ?? "app",
-      ...(input.scope === "user" && input.userId ? { user_id: input.userId } : {}),
-    },
-  });
+  try {
+    const session = await nango.createConnectSession({
+      allowed_integrations: [definition.providerConfigKey],
+      end_user: {
+        id:
+          input.scope === "user" && input.userId
+            ? buildNangoUserEndUserId(input.userId)
+            : "cinatra-local-user",
+        display_name:
+          input.scope === "user" ? input.userDisplayName || input.userEmail || "Cinatra User" : "Cinatra User",
+        ...(input.scope === "user" && input.userEmail ? { email: input.userEmail } : {}),
+      },
+      tags: {
+        connector_key: input.connectorKey,
+        app: "cinatra",
+        scope: input.scope ?? "app",
+        ...(input.scope === "user" && input.userId ? { user_id: input.userId } : {}),
+      },
+    });
 
-  return session.data.token;
+    return session.data.token;
+  } catch (error) {
+    throwNangoConnectError("createConnectSession", error);
+  }
 }
 
 export async function saveNangoConnectorConnection(input: {
