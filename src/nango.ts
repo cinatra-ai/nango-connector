@@ -835,6 +835,12 @@ export async function importNangoConnection(input: {
     return null;
   }
 
+  if (input.connectorKey === "a2aServer") {
+    // A2A imports directly. Load the integration helper lazily because it imports this module.
+    const { ensureNangoConnectorIntegration } = await import("./nango-connect-ui");
+    await ensureNangoConnectorIntegration(input.connectorKey);
+  }
+
   const nango = getNangoClient();
   const response = await nango.http.post(`${nango.serverUrl}/connections`, {
     provider_config_key: input.providerConfigKey,

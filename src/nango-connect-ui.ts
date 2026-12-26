@@ -289,14 +289,10 @@ export async function ensureNangoConnectorIntegration(connectorKey: NangoConnect
         providerConfigKey: definition.providerConfigKey,
         displayName: connectDisplayName,
       });
-    // A2A server connector. `private-api-key` lets operators paste
-    // a bearer token; the server URL is stored in metadata.baseUrl when the
-    // connection is imported. The Connect UI flow is NOT used for a2aServer
-    // (definition.usesConnectUI is false) — createNangoConnectSession rejects
-    // it before reaching this switch arm.
+    // A2A imports store the bearer token in credentials.apiKey and the URL in metadata.baseUrl.
     case "a2aServer":
       return ensureNangoIntegration({
-        provider: "private-api-key",
+        provider: "private-api-bearer",
         providerConfigKey: definition.providerConfigKey,
         displayName: connectDisplayName,
       });
@@ -311,13 +307,7 @@ export async function ensureNangoConnectorIntegration(connectorKey: NangoConnect
         providerConfigKey: definition.providerConfigKey,
         displayName: connectDisplayName,
       });
-    // Drupal (per-instance Bearer token from `drush mcp-tools:remote-key-create`).
-    // Uses generic `private-api-bearer` (matches the Bearer auth shape exactly;
-    // Nango's catalog `drupal` template targets the wrong auth module). If the
-    // deployed Nango rejects this provider string, fall back to
-    // `private-api-key`. Connect UI is NOT used; the token + site URL are
-    // collected at /connectors/cinatra-ai/drupal-mcp-connector/setup
-    // and saved via importNangoConnection server-side.
+    // Drupal imports a per-site bearer token from `drush mcp-tools:remote-key-create`.
     case "drupal":
       return ensureNangoIntegration({
         provider: "private-api-bearer",
