@@ -8,10 +8,11 @@ import {
   getNangoClient,
   getNangoConnection,
   getNangoGoogleOAuthClientCredentials,
-  getNangoOAuth2IntegrationCredentials,
+  readNangoOAuth2IntegrationCredentials,
   isNangoConfigured,
   listSavedNangoConnections,
   saveNangoConnectionRecord,
+  throwNangoConnectError,
   type NangoConnectorKey,
 } from "./nango";
 import { getNangoConfigStore } from "./config-store";
@@ -72,27 +73,15 @@ const YOUTUBE_NANGO_SCOPES = [
 ].join(",");
 
 /**
- * LinkedIn OAuth client credentials, resolved with the SAME precedence as the
- * host linkedin surface's settings reader: the Nango integration credentials
- * are the source of truth, with the DB `"linkedin"` connector-config row (via
- * the injected store) as the resilience fallback. Parity is test-pinned —
- * keep this chain in sync with the host's `getLinkedInAPISettings`.
- *
- * With `organizationPosting: true` on the row (a Community Management app),
- * only the row's pair counts: such an app is always a different LinkedIn app
- * from an OpenID one, and the admin form saves its pair together with the
- * flag. A complete row pair wins over the integration's pair; an incomplete
- * row pair gives no pair, so Connect stops before the PATCH instead of sending
- * the Community Management scopes with an older OpenID client.
+ * The host's getLinkedInAPISettings resolves each field separately. Connect
+ * takes a complete pair from Nango first, then from the stored row.
+ * Community Management scopes require the pair saved with the flag.
  */
 async function getLinkedInClientCredentials(): Promise<{
   clientId?: string;
   clientSecret?: string;
   organizationPosting: boolean;
 }> {
-  const nangoCredentials = await getNangoOAuth2IntegrationCredentials(
-    CINATRA_NANGO_PROVIDER_CONFIG_KEYS.linkedin,
-  );
   const stored = getNangoConfigStore().read<{
     clientId?: unknown;
     clientSecret?: unknown;
@@ -115,11 +104,16 @@ async function getLinkedInClientCredentials(): Promise<{
     };
   }
 
-  return {
-    clientId: nangoCredentials?.clientId || storedClientId,
-    clientSecret: nangoCredentials?.clientSecret || storedClientSecret,
-    organizationPosting,
-  };
+  const nangoCredentials = await readNangoOAuth2IntegrationCredentials(
+    CINATRA_NANGO_PROVIDER_CONFIG_KEYS.linkedin,
+  );
+  if (nangoCredentials?.clientId && nangoCredentials.clientSecret) {
+    return { clientId: nangoCredentials.clientId, clientSecret: nangoCredentials.clientSecret, organizationPosting };
+  }
+  if (storedClientId && storedClientSecret) {
+    return { clientId: storedClientId, clientSecret: storedClientSecret, organizationPosting };
+  }
+  return { organizationPosting };
 }
 
 export function getNangoConnectorDefinition(connectorKey: NangoConnectorKey) {
@@ -199,7 +193,7 @@ export async function ensureNangoConnectorIntegration(connectorKey: NangoConnect
       // Same chain the host's github surface uses for these credentials: the
       // Nango integration itself is the source of truth (this package's own
       // reader) — no host import.
-      const credentials = await getNangoOAuth2IntegrationCredentials(
+      const credentials = await readNangoOAuth2IntegrationCredentials(
         CINATRA_NANGO_PROVIDER_CONFIG_KEYS.github,
       );
       if (!credentials?.clientId || !credentials?.clientSecret) {
@@ -376,34 +370,42 @@ export async function createNangoConnectSession(input: {
       }
     }
 
-    const reconnect = await nango.createReconnectSession({
-      connection_id: input.reconnectConnectionId,
-      integration_id: definition.providerConfigKey,
-    });
+    try {
+      const reconnect = await nango.createReconnectSession({
+        connection_id: input.reconnectConnectionId,
+        integration_id: definition.providerConfigKey,
+      });
 
-    return reconnect.data.token;
+      return reconnect.data.token;
+    } catch (error) {
+      throwNangoConnectError("createReconnectSession", error);
+    }
   }
 
-  const session = await nango.createConnectSession({
-    allowed_integrations: [definition.providerConfigKey],
-    end_user: {
-      id:
-        input.scope === "user" && input.userId
-          ? buildNangoUserEndUserId(input.userId)
-          : "cinatra-local-user",
-      display_name:
-        input.scope === "user" ? input.userDisplayName || input.userEmail || "Cinatra User" : "Cinatra User",
-      ...(input.scope === "user" && input.userEmail ? { email: input.userEmail } : {}),
-    },
-    tags: {
-      connector_key: input.connectorKey,
-      app: "cinatra",
-      scope: input.scope ?? "app",
-      ...(input.scope === "user" && input.userId ? { user_id: input.userId } : {}),
-    },
-  });
+  try {
+    const session = await nango.createConnectSession({
+      allowed_integrations: [definition.providerConfigKey],
+      end_user: {
+        id:
+          input.scope === "user" && input.userId
+            ? buildNangoUserEndUserId(input.userId)
+            : "cinatra-local-user",
+        display_name:
+          input.scope === "user" ? input.userDisplayName || input.userEmail || "Cinatra User" : "Cinatra User",
+        ...(input.scope === "user" && input.userEmail ? { email: input.userEmail } : {}),
+      },
+      tags: {
+        connector_key: input.connectorKey,
+        app: "cinatra",
+        scope: input.scope ?? "app",
+        ...(input.scope === "user" && input.userId ? { user_id: input.userId } : {}),
+      },
+    });
 
-  return session.data.token;
+    return session.data.token;
+  } catch (error) {
+    throwNangoConnectError("createConnectSession", error);
+  }
 }
 
 export async function saveNangoConnectorConnection(input: {

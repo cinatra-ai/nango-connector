@@ -1,10 +1,9 @@
 // Parity pins for the connect-UI inversion (cinatra-ai/cinatra#151 Stage 1):
 // the four host reachbacks left `nango-connect-ui.ts`, and these tests pin
-// that the replacement chains reproduce the host semantics EXACTLY:
+// the behavior of their replacements:
 //   - github: integration credentials from nango's own reader (the same chain
 //     the host's getGitHubOAuthSettings used), fixed scope set, same error.
-//   - linkedin: Nango-first credentials with the DB `"linkedin"` row (via the
-//     injected store) as fallback — the host's getLinkedInAPISettings chain.
+//   - linkedin: a complete pair from Nango or the stored row.
 //   - wordpress/linkedin saves: BLOCKING materialization — a failure FAILS
 //     the save; linkedin user-scope saves do NOT materialize (parity).
 
@@ -23,7 +22,7 @@ vi.mock("../nango", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../nango")>();
   return {
     ...actual,
-    getNangoOAuth2IntegrationCredentials: vi.fn(async () => null),
+    readNangoOAuth2IntegrationCredentials: vi.fn(async () => null),
     getNangoGoogleOAuthClientCredentials: vi.fn(async () => ({})),
     isNangoConfigured: vi.fn(() => true),
     ensureNangoIntegration: vi.fn(async (input: unknown) => input),
@@ -42,7 +41,7 @@ import {
 } from "../nango-connect-ui";
 import {
   ensureNangoIntegration,
-  getNangoOAuth2IntegrationCredentials,
+  readNangoOAuth2IntegrationCredentials,
   saveNangoConnectionRecord,
 } from "../nango";
 import { _resetNangoConfigStoreForTests, setNangoConfigStore } from "../config-store";
@@ -67,7 +66,7 @@ beforeEach(() => {
       configRows.delete(id);
     },
   });
-  vi.mocked(getNangoOAuth2IntegrationCredentials).mockResolvedValue(null);
+  vi.mocked(readNangoOAuth2IntegrationCredentials).mockResolvedValue(null);
 });
 
 describe("github integration credentials (host getGitHubOAuthSettings parity)", () => {
@@ -75,11 +74,11 @@ describe("github integration credentials (host getGitHubOAuthSettings parity)", 
     await expect(ensureNangoConnectorIntegration("github")).rejects.toThrow(
       "Save the GitHub client ID and client secret first.",
     );
-    expect(vi.mocked(getNangoOAuth2IntegrationCredentials)).toHaveBeenCalledWith("cinatra-github");
+    expect(vi.mocked(readNangoOAuth2IntegrationCredentials)).toHaveBeenCalledWith("cinatra-github");
   });
 
   it("re-applies the nango integration credentials with the host scope set", async () => {
-    vi.mocked(getNangoOAuth2IntegrationCredentials).mockResolvedValue({
+    vi.mocked(readNangoOAuth2IntegrationCredentials).mockResolvedValue({
       clientId: "gh-id",
       clientSecret: "gh-secret",
     });
@@ -99,9 +98,9 @@ describe("github integration credentials (host getGitHubOAuthSettings parity)", 
   });
 });
 
-describe("linkedin client credentials (host getLinkedInAPISettings parity)", () => {
+describe("linkedin client credentials", () => {
   it("prefers the nango integration credentials", async () => {
-    vi.mocked(getNangoOAuth2IntegrationCredentials).mockResolvedValue({
+    vi.mocked(readNangoOAuth2IntegrationCredentials).mockResolvedValue({
       clientId: "li-nango-id",
       clientSecret: "li-nango-secret",
     });
