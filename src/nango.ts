@@ -852,9 +852,13 @@ export async function createNangoIntegrationIfMissing(input: {
   if (!isNangoConfigured()) return null;
 
   const nango = getNangoClient();
-  const { configs } = await nango.listIntegrations();
-  if (configs.some((integration) => integration.unique_key === input.providerConfigKey)) {
-    return input.providerConfigKey;
+  try {
+    const { configs } = await nango.listIntegrations();
+    if (configs.some((integration) => integration.unique_key === input.providerConfigKey)) {
+      return input.providerConfigKey;
+    }
+  } catch (error) {
+    throwNangoConnectError("listIntegrations", error);
   }
 
   try {
@@ -865,8 +869,8 @@ export async function createNangoIntegrationIfMissing(input: {
     });
   } catch (error) {
     // Another importer may have created the integration since we listed it.
-    if (!getNangoErrorMessage(error, "").toLowerCase().includes("unique key already exists")) {
-      throw error;
+    if (!isTakenIntegrationKey(error)) {
+      throwNangoConnectError("createIntegration", error);
     }
   }
   return input.providerConfigKey;

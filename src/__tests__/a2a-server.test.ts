@@ -16,7 +16,8 @@ type ConnectionBody = {
 };
 
 // Each operation constructs a fresh SDK client against the same service.
-const { integrations, tokens, mutations, beforeCreate } = vi.hoisted(() => ({
+const { integrations, tokens, mutations, beforeList, beforeCreate } = vi.hoisted(() => ({
+  beforeList: vi.fn<() => void>(),
   beforeCreate: vi.fn<(key: string, provider: string) => void>(),
   integrations: new Map<string, string>(),
   tokens: new Map<string, string>(),
@@ -43,6 +44,7 @@ vi.mock("@nangohq/node", () => {
     };
 
     async listIntegrations() {
+      beforeList();
       return { configs: Array.from(integrations.keys(), (unique_key) => ({ unique_key })) };
     }
 
@@ -78,6 +80,7 @@ vi.mock("@nangohq/node", () => {
 afterEach(_resetNangoConfigStoreForTests);
 
 beforeEach(() => {
+  beforeList.mockReset();
   beforeCreate.mockReset();
   integrations.clear();
   tokens.clear();
@@ -191,11 +194,40 @@ it("saves the connection when another importer creates the A2A integration first
   expect(listSavedNangoConnections("a2aServer")).toMatchObject([{ connectionId: "new" }]);
 });
 
-it("propagates an invalid provider error without saving the A2A connection", async () => {
-  const error = createError("provider", "Invalid provider");
-  beforeCreate.mockImplementationOnce(() => { throw error; });
-
-  await expect(importNangoConnection(a2aImport)).rejects.toBe(error);
+async function expectRefusal(status: number, serviceText: string) {
+  const error = await importNangoConnection(a2aImport).catch((reason: unknown) => reason);
+  expect(error).toBeInstanceOf(Error);
+  expect(error).toMatchObject({
+    name: "Error",
+    message: "The connection service (Nango) could not be reached or did not accept the request. Check that it is running and that this instance uses its secret key, then try again.",
+    status,
+  });
+  expect(Object.getOwnPropertyNames(error).sort()).toEqual(["message", "stack", "status"]);
+  expect(String((error as Error).stack)).not.toContain(serviceText);
   expect(tokens.size).toBe(0);
   expect(listSavedNangoConnections("a2aServer")).toEqual([]);
+}
+
+it("sanitizes a failed listing without saving the A2A connection", async () => {
+  beforeList.mockImplementationOnce(() => {
+    throw Object.assign(new Error("echo secret-held"), { response: { status: 503 } });
+  });
+  await expectRefusal(503, "secret-held");
+  expect(mutations).toEqual([]);
+});
+
+it("sanitizes an invalid provider error without saving the A2A connection", async () => {
+  beforeCreate.mockImplementationOnce(() => { throw createError("provider", "Invalid provider"); });
+  await expectRefusal(400, "Invalid provider");
+});
+
+it.each([503, 400])("refuses a %i that only mentions a taken key", async (status) => {
+  const message = "unique key already exists";
+  beforeCreate.mockImplementationOnce((key, provider) => {
+    // If the error is swallowed, the import can proceed all the way to saving.
+    integrations.set(key, provider);
+    if (status === 503) throw Object.assign(new Error(message), { response: { status } });
+    throw createError("provider", message);
+  });
+  await expectRefusal(status, message);
 });

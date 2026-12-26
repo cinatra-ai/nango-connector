@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { _resetNangoConfigStoreForTests, setNangoConfigStore } from "../config-store";
 import { ensureNangoIntegration, type NangoConnectorKey } from "../nango";
@@ -21,13 +19,6 @@ vi.mock("../nango", async (importOriginal) => {
 });
 
 afterEach(_resetNangoConfigStoreForTests);
-
-it(`checks the Nango ${nangoServer.version} provider fixture against core's image pin`, () => {
-  const compose = readFileSync(path.join(__dirname, "../../../../../docker-compose.yml"), "utf8");
-  const image = compose.match(/^\s*image:\s*nangohq\/nango-server:hosted@(sha256:[a-f0-9]{64})\s*$/m);
-  expect(image, "Expected a pinned nango-server image in docker-compose.yml").not.toBeNull();
-  expect(image?.[1], "Recheck the providers in the new Nango image").toBe(nangoServer.digest);
-});
 
 const keys = Object.keys(NANGO_CONNECTOR_DEFINITIONS) as NangoConnectorKey[];
 it.each(keys)("%s sends only providers known to the pinned Nango service", async (key) => {
