@@ -28,6 +28,7 @@ When a first-party connector needs its credential vaulted in Nango, follow the l
 |---|---|
 | `src/nango.ts` | Nango client, settings, `importNangoConnection`/`getNangoCredentials`/`saveNangoConnectionRecord`/`deleteNangoConnection`, key/id constants, `NangoConnectorKey` union |
 | `src/nango-connectors.ts` | `NANGO_CONNECTOR_DEFINITIONS` (one entry per connector key) |
+| `src/connect-window.ts` | `openConnectWindow` opens the browser connect window and forwards connection, error and close events |
 | `src/nango-connect-ui.ts` | `ensureNangoConnectorIntegration` switch — connector key → upstream Nango provider template |
 | `src/first-party-mcp.ts` | `buildBearerAuthHeaderFromNango` — Nango connection → `{ Authorization }` (LEAF; no orchestration dep) |
 | `src/__tests__/dependency-direction.test.ts` | LEAF-invariant enforcement — do not weaken |

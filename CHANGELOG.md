@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Added: `./connect-window` exports `openConnectWindow` to open the connect window and report connections, errors and closure.
+- Removed: the package index no longer re-exports `NangoUserConnectButton`, `NangoUserConnectCard` or `NangoManagedApiCard` from `@cinatra-ai/sdk-ui/nango`.
 - Changed: `cinatra/logo.svg` is now the official Nango logo.
 - Fixed: saving a connection replaces only the earlier connection of the same person, or, for an installation-wide connection, the earlier installation-wide one. Before, a second person's connection dropped the first person's (cinatra#7095).
 - Changed: `getPrimarySavedNangoConnection` and `getPrimarySavedNangoConnections` without a scope return the installation-wide connection and never a person's own. GitHub keeps its one connection, which these reads return as before.

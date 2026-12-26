@@ -19,9 +19,8 @@
 // HOST-PEER HYGIENE (host-peer-value-import ban): SDK imports here are
 // TYPE-ONLY; the manage-permission guard for the save action arrives as a
 // VALUE through the host's `@cinatra-ai/host:extension-action-guard` service
-// (the openai actions-core precedent). This module imports LEAF modules only
-// — never the package index, whose `@cinatra-ai/sdk-ui/nango` value re-export
-// and React components must stay OUT of the serverEntry graph.
+// (the openai actions-core precedent). Import leaf modules directly to keep
+// the package index's React components out of server activation.
 
 import "server-only";
 import type { ExtensionHostContext, HostConnectorConfigService } from "@cinatra-ai/sdk-extensions";
