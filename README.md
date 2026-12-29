@@ -25,3 +25,5 @@ Cinatra's centralized credential vault, built on [Nango](https://www.nango.dev).
 - Hand out live bearer tokens to first-party connectors at run time via `buildBearerAuthHeaderFromNango`
 - Maintain a local pointer index so the host can list connected accounts without a live Nango round-trip
 - Disconnect a saved account in one place when access should be revoked
+
+The manifest declares `secretKey` as secret in the `nango` settings row.

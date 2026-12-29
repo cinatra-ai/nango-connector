@@ -61,6 +61,9 @@
     "requestedHostPorts": [
       "capabilities"
     ],
+    "secretSettingsFields": {
+      "nango": ["secretKey"]
+    },
     "sdkAbiRange": "^2",
     "consumes": [],
     "envOverrides": {
