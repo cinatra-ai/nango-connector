@@ -107,7 +107,8 @@ export async function NangoSettingsSection({ searchParams, redirectTo = "/config
   const errorMessage = pickSearchParam(resolvedSearchParams.error);
   const saved = pickSearchParam(resolvedSearchParams.saved) === "1";
   const hasKey = envManaged.secretKey || Boolean(settings.secretKey?.trim());
-  // The page shows and checks the address that the key is used at now. Only without a key it proposes one.
+  // The page checks the key at the address where it is used now, and shows that address unless the environment sets it.
+  // Only without a key it proposes one.
   const serverUrlDefault = hasKey ? (settings.serverUrl ?? "") : getDefaultServerUrl(settings.serverUrl);
   const status = await checkNangoConnection({
     secretKey: settings.secretKey,

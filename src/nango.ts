@@ -315,6 +315,8 @@ export async function saveNangoSettings(input: NangoSettings) {
   if (!next.secretKey || (isNewAddress && input.secretKey?.trim() !== next.secretKey)) throw saveRefusal("secret-key-required");
   // The HTTP client leaves such characters out of the key it sends, so another key than this one would be checked.
   if (/[^\x21-\x7e]/.test(next.secretKey)) throw saveRefusal("secret-key-rejected");
+  // Every call adds its own path at the end of the address: a query or a fragment would swallow it.
+  if (/[?#]/.test(next.serverUrl ?? "")) throw saveRefusal("unreachable");
   await checkNangoSettings(next);
 
   getNangoConfigStore().write(NANGO_CONNECTOR_ID, {
@@ -351,7 +353,7 @@ async function checkNangoSettings(settings: NangoSettings): Promise<void> {
     const answer: { configs?: unknown } | null = await nango.listIntegrations();
     // Another server can answer this address with a page.
     const configs: unknown = answer?.configs;
-    if (Array.isArray(configs) && configs.every((config) => typeof config?.unique_key === "string")) return;
+    if (Array.isArray(configs) && configs.every((config) => typeof config?.unique_key === "string" && config.unique_key.trim())) return;
     code = "service-unavailable";
   } catch (error) {
     const status = readErrorStatus(error);

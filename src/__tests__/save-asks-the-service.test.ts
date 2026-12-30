@@ -119,6 +119,8 @@ const REFUSALS: [what: string, answer: () => Promise<unknown>, code: string, mes
   ["a page of another server", async () => ({ configs: undefined }), "service-unavailable", FAILED],
   ["a list with nothing in it", async () => ({ configs: [null] }), "service-unavailable", FAILED],
   ["a list of something else", async () => ({ configs: [{ unique_key: "chat" }, { name: "mail" }] }), "service-unavailable", FAILED],
+  ["an integration without a name", async () => ({ configs: [{ unique_key: "chat" }, { unique_key: "" }] }), "service-unavailable", FAILED],
+  ["an integration with a blank name", async () => ({ configs: [{ unique_key: "  " }] }), "service-unavailable", FAILED],
   ["nothing", async () => null, "service-unavailable", FAILED],
   ["no answer", () => Promise.reject(Object.assign(new Error("connect new-key"), { code: "ECONNREFUSED" })), "unreachable", REACH],
 ];
@@ -149,6 +151,16 @@ describe.each(Object.entries(ROADS))("%s", (road, save) => {
 
   it.each(["new\u200bkey", "\u2022\u2022key", "new key"])("does not send or store a key that cannot be sent as it is (%j)", async (secretKey) => {
     await refuses(form(secretKey, ""), "secret-key-rejected", KEY);
+  });
+
+  it("does not ask at, or store, an address with a query or a fragment, also one that is saved", async () => {
+    for (const end of ["/integrations#", "?", "/?next=", "#top"]) {
+      log.length = 0;
+      await refuses(form("new-key", `https://new.test${end}`), "unreachable", REACH);
+    }
+    log.length = 0;
+    stored = { ...OLD, serverUrl: "https://old.test/integrations#" };
+    await refuses(form("new-key", ""), "unreachable", REACH);
   });
 
   it("takes an answer that lists integrations", async () => {

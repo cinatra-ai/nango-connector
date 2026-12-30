@@ -120,6 +120,11 @@ describe.each(FORMS)("%s", (_name, open, [guard, ...after]) => {
     }
   });
 
+  it("leaves the address empty where the environment sets it", async () => {
+    env = { serverUrl: "https://env.test" };
+    expect((await opened()).fields).toEqual({ secretKey: "", serverUrl: "" });
+  });
+
   it("asks for a key where the saved one is blank", async () => {
     stored = { secretKey: "  " };
     const form = await opened();
