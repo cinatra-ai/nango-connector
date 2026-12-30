@@ -3,7 +3,15 @@
 
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
+
+// The service accepts every key here.
+vi.mock("@nangohq/node", () => ({
+  Nango: class {
+    http = { defaults: {} };
+    listIntegrations = async () => ({ configs: [] });
+  },
+}));
 
 import { saveNangoSettings } from "../nango";
 import { _resetNangoConfigStoreForTests, setNangoConfigStore } from "../config-store";

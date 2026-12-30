@@ -1,4 +1,5 @@
 import { saveNangoConnectionAction } from "../actions";
+import { askNangoForIntegrations } from "../connection-service";
 import { getNangoSettings, getNangoSettingsEnvManaged } from "../nango";
 import { isNangoDevelopmentRuntime } from "../runtime-store";
 import { Alert, AlertDescription, AlertTitle } from "@cinatra-ai/design-primitives";
@@ -64,35 +65,19 @@ async function checkNangoConnection({
     };
   }
 
-  const baseUrl = serverUrl.trim() || "https://api.nango.dev";
-  try {
-    const response = await fetch(`${baseUrl.replace(/\/$/, "")}/integrations`, {
-      headers: { Authorization: `Bearer ${secretKey.trim()}` },
-      cache: "no-store",
-      signal: AbortSignal.timeout(3000),
-    });
-
-    if (response.ok) {
-      return {
-        status: "connected",
-        label: "Connected",
-        detail: "Secret key accepted by the connection service.",
-      };
-    }
-
+  const answer = await askNangoForIntegrations({ secretKey, serverUrl }, 3000);
+  if (answer === "accepted") {
     return {
-      status: "error",
-      label: "Check failed",
-      detail: `Connection service responded with HTTP ${response.status}.`,
-    };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Unable to reach the connection service.";
-    return {
-      status: "error",
-      label: "Check failed",
-      detail: message,
+      status: "connected",
+      label: "Connected",
+      detail: "Secret key accepted by the connection service.",
     };
   }
+  return {
+    status: "error",
+    label: "Check failed",
+    detail: typeof answer === "number" ? `Connection service responded with HTTP ${answer}.` : "Unable to reach the connection service.",
+  };
 }
 
 export async function NangoSettingsSection({ searchParams, redirectTo = "/configuration/environment?tab=connections" }: SettingsNangoPageProps) {
@@ -106,11 +91,17 @@ export async function NangoSettingsSection({ searchParams, redirectTo = "/config
   const dashboardUrl = normalizeDashboardUrl(settings.serverUrl);
   const errorMessage = pickSearchParam(resolvedSearchParams.error);
   const saved = pickSearchParam(resolvedSearchParams.saved) === "1";
-  const serverUrlDefault = getDefaultServerUrl(settings.serverUrl);
-  const status = await checkNangoConnection({
-    secretKey: settings.secretKey,
-    serverUrl: serverUrlDefault,
-  });
+  // One that could not be read now is not taken for a missing one.
+  const hasKey = envManaged.secretKey || Boolean(settings.secretKey?.trim()) || settings.unread === true;
+  // The page checks the key at the address where it is used now, and shows that address unless the environment sets it.
+  // Only without a key it proposes one. An address that could not be read is neither asked nor replaced.
+  const serverUrlDefault = hasKey ? (settings.serverUrl ?? "") : getDefaultServerUrl(settings.serverUrl);
+  const status = settings.unread
+    ? { status: "error" as const, label: "Check failed", detail: "The saved settings could not be read. Load the page again." }
+    : await checkNangoConnection({
+        secretKey: settings.secretKey,
+        serverUrl: serverUrlDefault,
+      });
 
   return (
     <div className="flex max-w-3xl flex-col gap-5">
@@ -145,10 +136,9 @@ export async function NangoSettingsSection({ searchParams, redirectTo = "/config
               <Input
                 name="secretKey"
                 type="password"
-                defaultValue={envManaged.secretKey ? "" : (settings.secretKey ?? "")}
-                required={!envManaged.secretKey && !settings.secretKey}
+                required={!hasKey}
               />
-              {envManaged.secretKey || settings.secretKey ? (
+              {hasKey ? (
                 <span className="text-xs font-normal text-muted-foreground">Leave blank to keep the current saved key.</span>
               ) : null}
             </Label>
@@ -166,7 +156,11 @@ export async function NangoSettingsSection({ searchParams, redirectTo = "/config
                 />
               </InputGroup>
               <FieldDescription>
-                Local development defaults to the local Nango server.
+                {envManaged.serverUrl
+                  ? "Set by this instance's environment. Leave blank to keep it."
+                  : settings.serverUrl?.trim() || settings.unread
+                    ? "Leave blank to keep the saved address. For the hosted service enter https://api.nango.dev."
+                    : "Leave blank to use the default hosted service. For a local Nango enter its address."}
               </FieldDescription>
             </Field>
             <div className="flex flex-wrap gap-3">
