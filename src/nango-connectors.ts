@@ -1,5 +1,6 @@
 import {
   CINATRA_NANGO_PROVIDER_CONFIG_KEYS,
+  SINGLE_CONNECTION_CONNECTOR_KEYS,
   type NangoConnectorKey,
 } from "./nango";
 
@@ -12,6 +13,8 @@ export type NangoConnectorDefinition = {
   multiple?: boolean;
   manageHref?: string;
   usesConnectUI: boolean;
+  /** The key holds one connection, which the whole installation uses. */
+  oneForInstallation?: true;
 };
 
 export const NANGO_CONNECTOR_DEFINITIONS: Record<NangoConnectorKey, NangoConnectorDefinition> = {
@@ -180,3 +183,7 @@ export const NANGO_CONNECTOR_DEFINITIONS: Record<NangoConnectorKey, NangoConnect
     usesConnectUI: true,
   },
 };
+
+for (const key of SINGLE_CONNECTION_CONNECTOR_KEYS) {
+  NANGO_CONNECTOR_DEFINITIONS[key].oneForInstallation = true;
+}
