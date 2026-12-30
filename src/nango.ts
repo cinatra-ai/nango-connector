@@ -322,9 +322,7 @@ export async function saveNangoSettings(input: NangoSettings) {
   if (!isNewAddress && next.secretKey === inUse.secretKey) return;
   // A key goes to a new address only when it was entered together with it.
   if (!next.secretKey || (isNewAddress && input.secretKey?.trim() !== next.secretKey)) throw saveRefusal("secret-key-required");
-  // The HTTP client leaves such characters out of the key it sends, so another key than this one would be checked.
-  if (/[^\x21-\x7e]/.test(next.secretKey)) throw saveRefusal("secret-key-rejected");
-  if (next.serverUrl && !isUsableServerUrl(next.serverUrl)) throw saveRefusal("unreachable");
+  if (!isSendableKey(next.secretKey)) throw saveRefusal("secret-key-rejected");
   await checkNangoSettings(next);
 
   // The host's write that depends on what is stored refuses settings with a secret, so they are read once more.
@@ -335,18 +333,21 @@ export async function saveNangoSettings(input: NangoSettings) {
   getNangoConfigStore().write(NANGO_CONNECTOR_ID, { ...now, ...next } satisfies NangoSettings);
 
   // Best-effort: disable the watermark of the connect window. The plan can refuse it.
-  applyNangoConnectUINoWatermark(nangoClientFor(next)).catch(() => null);
+  applyNangoConnectUINoWatermark(boundedNangoClientFor(next)).catch(() => null);
 }
 
 /**
  * Whether the key can be sent to this address. A user name or a password in it would be sent in place of the key, and
  * every call adds its own path at the end, which a query or a fragment would swallow.
  */
-export function isUsableServerUrl(address: string): boolean {
+function isUsableServerUrl(address: string): boolean {
   if (/[?#]/.test(address) || !URL.canParse(address)) return false;
   const { protocol, username, password } = new URL(address);
   return /^https?:$/.test(protocol) && !username && !password;
 }
+
+/** The HTTP client leaves other characters out of the key it sends, so another key than this one would be checked. */
+const isSendableKey = (key: string) => /^[\x21-\x7e]+$/.test(key);
 
 /** Why the entered values were not saved. The host shows a sentence of its own for each code. */
 const SAVE_REFUSALS = {
@@ -365,25 +366,48 @@ const SAVE_REFUSALS = {
 
 const saveRefusal = (code: keyof typeof SAVE_REFUSALS) => Object.assign(new Error(SAVE_REFUSALS[code]), { code });
 
-/** Whether the service gave this list of integrations: another server can answer its address with a page. */
-export const isIntegrationList = (list: unknown) =>
-  Array.isArray(list) && list.every((entry) => typeof entry?.unique_key === "string" && entry.unique_key.trim());
+/** More than any real list of integrations: an answer is read up to here, counted as it is once unpacked. */
+const LARGEST_ANSWER_BYTES = 5_000_000;
 
-/** Ask the service with these values. Its own error can echo the key, so only the reason goes on. */
-async function checkNangoSettings(settings: NangoSettings): Promise<void> {
-  let code: keyof typeof SAVE_REFUSALS;
+function boundedNangoClientFor(settings: NangoSettings) {
+  const nango = nangoClientFor(settings);
+  nango.http.defaults.maxContentLength = LARGEST_ANSWER_BYTES;
+  return nango;
+}
+
+/**
+ * Ask the service at this address for its integrations with this key, for the save and for the settings page. The answer
+ * is "accepted", the HTTP status of a refusal, "another answer" where a server gives no list of integrations or a too
+ * large one, or "unreachable", also for an address or a key that is not sent. An error of the client can repeat the
+ * key, so it does not go on.
+ */
+export async function askNangoForIntegrations(
+  settings: NangoSettings,
+  milliseconds: number,
+): Promise<"accepted" | "another answer" | "unreachable" | number> {
+  const secretKey = settings.secretKey?.trim() ?? "";
+  const serverUrl = settings.serverUrl?.trim();
+  if (!isSendableKey(secretKey) || (serverUrl && !isUsableServerUrl(serverUrl))) return "unreachable";
   try {
-    const nango = nangoClientFor(settings);
-    // For the whole answer: a server that sends a little at a time does not keep the save waiting.
-    nango.http.defaults.signal = AbortSignal.timeout(10_000);
+    const nango = boundedNangoClientFor({ secretKey, serverUrl });
+    // For the whole answer: a server that sends a little at a time does not keep the caller waiting.
+    nango.http.defaults.signal = AbortSignal.timeout(milliseconds);
     const answer: { configs?: unknown } | null = await nango.listIntegrations();
-    if (isIntegrationList(answer?.configs)) return;
-    code = "service-unavailable";
+    const list = answer?.configs;
+    // Another server can answer this address with a page.
+    const isList = Array.isArray(list) && list.every((entry) => typeof entry?.unique_key === "string" && entry.unique_key.trim());
+    return isList ? "accepted" : "another answer";
   } catch (error) {
-    const status = readErrorStatus(error);
-    code = status === undefined ? "unreachable" : status === 401 || status === 403 ? "secret-key-rejected" : "service-unavailable";
+    // The client gives this code, without a status, to an answer that is too large.
+    return readErrorStatus(error) ?? ((error as { code?: unknown } | null)?.code === "ERR_BAD_RESPONSE" ? "another answer" : "unreachable");
   }
-  throw saveRefusal(code);
+}
+
+/** Throws the refusal of a save, unless the service accepts the two. */
+async function checkNangoSettings(settings: NangoSettings): Promise<void> {
+  const answer = await askNangoForIntegrations(settings, 10_000);
+  if (answer === "accepted") return;
+  throw saveRefusal(answer === "unreachable" ? answer : answer === 401 || answer === 403 ? "secret-key-rejected" : "service-unavailable");
 }
 
 type ConnectUISettingsPayload = {

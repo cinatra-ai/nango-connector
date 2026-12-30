@@ -1,5 +1,5 @@
 import { saveNangoConnectionAction } from "../actions";
-import { getNangoSettings, getNangoSettingsEnvManaged, isIntegrationList, isUsableServerUrl } from "../nango";
+import { askNangoForIntegrations, getNangoSettings, getNangoSettingsEnvManaged } from "../nango";
 import { isNangoDevelopmentRuntime } from "../runtime-store";
 import { Alert, AlertDescription, AlertTitle } from "@cinatra-ai/design-primitives";
 import { Button } from "@cinatra-ai/design-primitives";
@@ -64,39 +64,19 @@ async function checkNangoConnection({
     };
   }
 
-  const baseUrl = serverUrl.trim() || "https://api.nango.dev";
-  try {
-    if (!isUsableServerUrl(baseUrl)) throw new Error("not a usable address");
-    const response = await fetch(`${baseUrl.replace(/\/$/, "")}/integrations`, {
-      headers: { Authorization: `Bearer ${secretKey.trim()}` },
-      cache: "no-store",
-      redirect: "manual",
-      signal: AbortSignal.timeout(3000),
-    });
-
-    if (response.ok) {
-      const answer = (await response.json()) as { data?: unknown } | null;
-      if (!isIntegrationList(answer?.data)) throw new Error("not the connection service");
-      return {
-        status: "connected",
-        label: "Connected",
-        detail: "Secret key accepted by the connection service.",
-      };
-    }
-
+  const answer = await askNangoForIntegrations({ secretKey, serverUrl }, 3000);
+  if (answer === "accepted") {
     return {
-      status: "error",
-      label: "Check failed",
-      detail: `Connection service responded with HTTP ${response.status}.`,
-    };
-  } catch {
-    // Also an answer of another server. The error's own text can repeat the key.
-    return {
-      status: "error",
-      label: "Check failed",
-      detail: "Unable to reach the connection service.",
+      status: "connected",
+      label: "Connected",
+      detail: "Secret key accepted by the connection service.",
     };
   }
+  return {
+    status: "error",
+    label: "Check failed",
+    detail: typeof answer === "number" ? `Connection service responded with HTTP ${answer}.` : "Unable to reach the connection service.",
+  };
 }
 
 export async function NangoSettingsSection({ searchParams, redirectTo = "/configuration/environment?tab=connections" }: SettingsNangoPageProps) {

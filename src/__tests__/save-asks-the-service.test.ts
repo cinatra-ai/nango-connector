@@ -56,7 +56,7 @@ const ROADS = {
 const asked = (secretKey: string, host?: string) => [
   "asked",
   host === undefined ? { secretKey } : { secretKey, host },
-  { proxy: false, maxRedirects: 0, signal: true },
+  { proxy: false, maxRedirects: 0, maxContentLength: 5_000_000, signal: true },
 ];
 /** What is stored, and then what the connect window is told, at the same address and with the same key. */
 const written = (value: object, secretKey: string, host = "https://hosted.test") => [

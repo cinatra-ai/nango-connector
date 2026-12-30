@@ -19,7 +19,7 @@ vi.mock("@nangohq/node", () => ({
     constructor(private input: object) {}
     listIntegrations = async () => {
       log.push(["asked", this.input]);
-      return { configs: [] };
+      return answer();
     };
   },
 }));
@@ -79,8 +79,8 @@ async function setupStep(): Promise<Form> {
   };
 }
 
-/** What the service answers to the check of the page. */
-let answer: () => Response;
+/** What the client gives for the answer of the service. */
+let answer: () => unknown;
 
 const FORMS: [name: string, open: () => Promise<Form>, around: [guard: unknown[], ...after: unknown[][]]][] = [
   ["the settings page", settingsPage, [["guard", "@cinatra-ai/nango-connector", "manage"], ["redirect", "/done"]]],
@@ -89,12 +89,9 @@ const FORMS: [name: string, open: () => Promise<Form>, around: [guard: unknown[]
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  answer = () => Response.json({ data: [{ unique_key: "ink" }] });
-  vi.stubGlobal("fetch", async (url: string, options: { headers: object; redirect?: string }) => {
-    expect(options.redirect).toBe("manual");
-    log.push(["status", url, options.headers]);
-    return answer();
-  });
+  answer = () => ({ configs: [{ unique_key: "ink" }] });
+  // Nothing goes past the client.
+  vi.stubGlobal("fetch", async (url: string) => void log.push(["fetched", url]));
   document.body.innerHTML = "";
   log.length = 0;
   stored = { ...KEPT };
@@ -192,7 +189,7 @@ it("the page checks the key at the address where it is used", async () => {
   await settingsPage();
   stored = { secretKey: "kept-key" };
   await settingsPage();
-  expect(log).toEqual(["https://kept.test", "https://api.nango.dev"].map((url) => ["status", `${url}/integrations`, { Authorization: "Bearer kept-key" }]));
+  expect(log).toEqual([["asked", { secretKey: "kept-key", host: "https://kept.test" }], ["asked", { secretKey: "kept-key" }]]);
 });
 
 /** The address with a user name and a password in it. */
@@ -212,25 +209,26 @@ it("the page sends no key to an address that cannot take it, saved or of the env
 
 it("the page says that the key is accepted only for a list of integrations", async () => {
   const UNREACHED = "Unable to reach the connection service.";
+  const fails = (error: object) => () => Promise.reject(Object.assign(new Error("failed with kept-key"), error));
   for (const [given, sentence] of [
-    [() => Response.json({ data: [] }), "Secret key accepted by the connection service."],
-    [() => new Response("<html>Sign in</html>"), UNREACHED],
-    [() => Response.json({}), UNREACHED],
-    [() => Response.json(null), UNREACHED],
-    [() => Response.json({ data: [{ unique_key: "ink" }, { unique_key: " " }] }), UNREACHED],
-    [() => new Response(null, { status: 302, headers: { location: "https://other.test" } }), "Connection service responded with HTTP 302."],
-    [() => new Response(null, { status: 401 }), "Connection service responded with HTTP 401."],
+    [() => ({ configs: [] }), "Secret key accepted by the connection service."],
+    [() => ({ configs: undefined }), UNREACHED],
+    [() => ({ configs: [{ unique_key: "ink" }, { unique_key: " " }] }), UNREACHED],
+    [fails({ code: "ECONNREFUSED" }), UNREACHED],
+    [fails({ code: "ERR_BAD_RESPONSE" }), UNREACHED],
+    [fails({ response: { status: 302 } }), "Connection service responded with HTTP 302."],
+    [fails({ response: { status: 401 } }), "Connection service responded with HTTP 401."],
   ] as const) {
     answer = given;
     const { markup } = await settingsPage();
     expect(["Secret key accepted by the connection service.", UNREACHED, "Connection service responded with HTTP 302.", "Connection service responded with HTTP 401."]
       .filter((text) => markup.includes(text))).toEqual([sentence]);
+    expect(markup).not.toContain("kept-key");
   }
 });
 
 // Where the key and the address come from: the environment, the saved settings, nowhere, or saved settings that cannot be read.
 const ENV = { secretKey: "env-key", serverUrl: "https://env.test" };
-const HOSTED = "https://api.nango.dev";
 const UNREAD = "The saved settings of the connection service could not be read.";
 type State = {
   env: Partial<typeof ENV>;
@@ -282,7 +280,7 @@ describe.each(STATES)("with $env in the environment and $saved saved", ({ env: v
 
   it("the page asks with the same key at the same address, or says why it asks nobody", async () => {
     const { markup, keyIsRequired } = await settingsPage();
-    expect(log).toEqual(typeof uses === "object" ? [["status", `${uses.host ?? HOSTED}/integrations`, { Authorization: `Bearer ${uses.key}` }]] : []);
+    expect(log).toEqual(typeof uses === "object" ? [["asked", { secretKey: uses.key, ...(uses.host && { host: uses.host }) }]] : []);
     expect(markup).toContain(uses === "unread" ? "The saved settings could not be read." : uses === "no key" ? "Not configured" : "Secret key accepted");
     expect(keyIsRequired).toBe(uses === "no key");
   });

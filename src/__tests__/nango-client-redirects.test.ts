@@ -3,11 +3,12 @@
 // the real client against local servers on the loopback interface. The key that
 // is entered is the one that the service gets before a save.
 
+import { gzipSync } from "node:zlib";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { getNangoClient, importNangoConnection, saveNangoSettings } from "../nango";
+import { askNangoForIntegrations, getNangoClient, importNangoConnection, saveNangoSettings } from "../nango";
 import { _resetNangoConfigStoreForTests, setNangoConfigStore } from "../config-store";
 
 const servers: Server[] = [];
@@ -22,18 +23,18 @@ async function startServer(handler: (req: IncomingMessage, res: ServerResponse) 
 }
 
 /** Binds the settings store with the service address the client uses. */
-function bindSettings(serverUrl: string): void {
+function bindSettings(serverUrl: string) {
   const rows = new Map<string, unknown>([["nango", { secretKey: "loopback-test-key", serverUrl }]]);
+  const write = vi.fn((id: string, value: unknown) => void rows.set(id, value));
   setNangoConfigStore({
+    write,
     read: (id, fallback) => (rows.has(id) ? (rows.get(id) as never) : (fallback as never)),
-    write: (id, value) => {
-      rows.set(id, value);
-    },
     delete: (id) => {
       rows.delete(id);
     },
     resolveEnvOverrides: () => ({}),
   });
+  return write;
 }
 
 afterEach(async () => {
@@ -95,6 +96,37 @@ describe("getNangoClient", () => {
 const withUser = (address: string, username: string, password = "") => Object.assign(new URL(address), { username, password }).href;
 
 describe("the question before a save", () => {
+  it("reads an answer up to a limit, counted unpacked, and stores nothing after a larger one", async () => {
+    // Spaces are allowed in JSON: each of these is a list of integrations, only its size differs.
+    const list = (bytes: number) => Buffer.from(JSON.stringify({ data: [] }).padEnd(bytes, " "));
+    let body = Buffer.alloc(0);
+    let headers = {};
+    const address = await startServer((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json", ...headers });
+      res.end(body);
+    });
+    const write = bindSettings("http://localhost");
+    const asks = () => askNangoForIntegrations({ secretKey: "entered-test-key", serverUrl: address }, 10_000);
+    for (const [size, answer] of [[5_000_000, "accepted"], [5_000_001, "another answer"]] as const) {
+      [body, headers] = [list(size), {}];
+      expect(await asks()).toBe(answer);
+      [body, headers] = [gzipSync(list(size)), { "content-encoding": "gzip" }];
+      expect(await asks()).toBe(answer);
+    }
+    await expect(saveNangoSettings({ secretKey: "entered-test-key", serverUrl: address })).rejects.toMatchObject({ code: "service-unavailable" });
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("follows no redirect", async () => {
+    const paths: unknown[] = [];
+    const address = await startServer((req, res) => {
+      paths.push(req.url);
+      res.writeHead(302, { location: "/elsewhere" }).end();
+    });
+    expect(await askNangoForIntegrations({ secretKey: "entered-test-key", serverUrl: address }, 10_000)).toBe(302);
+    expect(paths).toEqual(["/integrations"]);
+  });
+
   it("carries the entered key, and none goes to an address with a user name, a password, a query or a fragment", async () => {
     const got: unknown[] = [];
     const address = await startServer((req, res) => {
