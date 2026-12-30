@@ -127,7 +127,8 @@ export function getNangoConnectorDefinitionByProviderConfigKey(providerConfigKey
   return Object.values(NANGO_CONNECTOR_DEFINITIONS).find((definition) => definition.providerConfigKey === providerConfigKey) ?? null;
 }
 
-export async function ensureNangoConnectorIntegration(connectorKey: NangoConnectorKey) {
+/** `nango` is the client of an A2A import, which sends its credential with it afterwards. */
+export async function ensureNangoConnectorIntegration(connectorKey: NangoConnectorKey, nango?: ReturnType<typeof getNangoClient>) {
   const definition = getNangoConnectorDefinition(connectorKey);
   const connectDisplayName = definition.connectDisplayName ?? definition.title;
 
@@ -293,7 +294,7 @@ export async function ensureNangoConnectorIntegration(connectorKey: NangoConnect
         provider: "private-api-bearer",
         providerConfigKey: definition.providerConfigKey,
         displayName: connectDisplayName,
-      });
+      }, nango);
     // Apify (single-tenant API token). Uses the ready-made `apify`
     // template so the integration carries Apify-specific branding + future
     // proxy support for api.apify.com REST. Connect UI is NOT used; the token

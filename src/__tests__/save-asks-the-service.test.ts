@@ -8,7 +8,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const { log, redirects, service } = vi.hoisted(() => ({
   log: [] as unknown[],
   redirects: [] as string[],
-  service: { answer: async (): Promise<unknown> => ({ configs: [] }) },
+  service: {
+    answer: async (): Promise<unknown> => ({ configs: [] }),
+    administration: async (): Promise<unknown> => ({}),
+    administrationWritten: (_body: unknown) => {},
+  },
 }));
 
 vi.mock("server-only", () => ({}));
@@ -20,9 +24,12 @@ vi.mock("@nangohq/node", () => ({
       defaults: this.defaults,
       get: async (url: string, options: { headers: object }) => {
         log.push(["GET", url, options.headers, this.defaults.maxContentLength]);
-        return { data: {} };
+        return { data: await service.administration() };
       },
-      put: async (url: string, _body: unknown, options: { headers: object }) => void log.push(["PUT", url, options.headers, this.defaults.maxContentLength]),
+      put: async (url: string, body: unknown, options: { headers: object }) => {
+        log.push(["PUT", url, options.headers, this.defaults.maxContentLength]);
+        service.administrationWritten(body);
+      },
     };
     serverUrl: string;
     secretKey: string;
@@ -41,6 +48,8 @@ import { makeSaveNangoConnectionAction } from "../actions-core";
 import { _resetNangoConfigStoreForTests, setNangoConfigStore } from "../config-store";
 import { makeConnectionServiceSetupProvider } from "../connection-service-setup";
 
+/** How the connect window looks, as somebody set it. */
+const LOOK = { defaultTheme: "dark", theme: { light: { primary: "#123456" }, dark: { primary: "#abcdef" } } };
 const OLD = { secretKey: "old-key", serverUrl: "https://old.test", other: "stays" };
 let stored: Record<string, unknown>;
 let env: Record<string, string>;
@@ -90,6 +99,8 @@ beforeEach(() => {
   unreadable = null;
   unwritable = null;
   service.answer = async () => ({ configs: [] });
+  service.administration = async () => ({ data: { showWatermark: true, ...LOOK } });
+  service.administrationWritten = () => {};
   _resetNangoConfigStoreForTests();
   setNangoConfigStore({
     read: (id, fallback) => {
@@ -110,6 +121,26 @@ beforeEach(() => {
 
 const httpError = (status: number) =>
   Object.assign(new Error("Request failed for new-key"), { response: { status, data: { error: "new-key" } } });
+
+it.each<[what: string, administration: () => Promise<unknown>, writes: object[]]>([
+  ["is there", async () => ({ data: { showWatermark: true, ...LOOK } }), [{ showWatermark: false, ...LOOK }]],
+  ["is too large", () => Promise.reject(Object.assign(new Error("maxContentLength size of 5000000 exceeded"), { code: "ERR_BAD_RESPONSE" })), []],
+  ["is refused", () => Promise.reject(httpError(403)), []],
+  ["is not answered", () => Promise.reject(new Error("connect ECONNREFUSED")), []],
+  ["is no answer at all", async () => null, []],
+  ["is empty", async () => ({ data: null }), []],
+  ["is a page of another server", async () => "<html></html>", []],
+  ["has no theme", async () => ({ data: { showWatermark: true, defaultTheme: "dark" } }), []],
+  ["has half a theme", async () => ({ data: { ...LOOK, theme: { light: LOOK.theme.light } } }), []],
+  ["names no default", async () => ({ data: { showWatermark: true, theme: LOOK.theme } }), []],
+])("the look of the connect window stays after a save when it %s", async (_what, administration, writes) => {
+  const looks: unknown[] = [];
+  service.administration = administration;
+  service.administrationWritten = (body) => void looks.push(body);
+  await ended(ROADS["the save action"](form("new-key", "")));
+  expect(stored.secretKey).toBe("new-key");
+  expect(looks).toEqual(writes);
+});
 const KEY = "The connection service (Nango) did not accept this secret key. Nothing was changed. Copy the secret key of your Nango environment, then try again.";
 const FIXED = "The environment of this instance sets the secret key or the server URL. Nothing was changed. Leave that field blank, or change the value in the environment.";
 /** The address with a user name and a password in it. */

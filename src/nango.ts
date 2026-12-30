@@ -371,21 +371,17 @@ async function applyNangoConnectUINoWatermark(nango: InstanceType<typeof Nango>)
   const baseUrl = (nango.serverUrl as string).replace(/\/$/, "");
   const headers = { Authorization: `Bearer ${nango.secretKey as string}` };
 
-  // GET current administration to preserve existing theme values
-  let current: ConnectUISettingsPayload | null = null;
-  try {
-    const res = await nango.http.get(`${baseUrl}/api/v1/connect-ui-administration?env=prod`, { headers });
-    current = (res.data as { data: ConnectUISettingsPayload })?.data ?? null;
-  } catch {
-    // ignore — we'll use fallback defaults
-  }
+  // The write replaces the whole administration. So without a complete one that was read, nothing is written.
+  const res = await nango.http.get(`${baseUrl}/api/v1/connect-ui-administration?env=prod`, { headers });
+  const current = (res.data as { data?: Partial<ConnectUISettingsPayload> } | null)?.data;
+  if (!current?.defaultTheme || !current.theme?.light?.primary || !current.theme.dark?.primary) return;
 
   await nango.http.put(
     `${baseUrl}/api/v1/connect-ui-administration?env=prod`,
     {
       showWatermark: false,
-      defaultTheme: current?.defaultTheme ?? "system",
-      theme: current?.theme ?? { light: { primary: "#000000" }, dark: { primary: "#ffffff" } },
+      defaultTheme: current.defaultTheme,
+      theme: current.theme,
     } satisfies ConnectUISettingsPayload,
     { headers },
   );
@@ -875,12 +871,12 @@ export async function ensureNangoIntegration(input: {
 }
 
 // A2A credentials can exist in Nango before the local index has any pointers.
+// The caller that sends a credential next gives the client that it sends it with.
 export async function createNangoIntegrationIfMissing(input: {
   provider: string;
   providerConfigKey: string;
   displayName: string;
-}) {
-  const nango = getNangoClientIfConfigured();
+}, nango = getNangoClientIfConfigured()) {
   if (!nango) return null;
 
   try {
@@ -927,8 +923,8 @@ export async function importNangoConnection(input: {
   if (input.connectorKey === "a2aServer") {
     // A2A imports directly. Load the integration helper lazily because it imports this module.
     const { ensureNangoConnectorIntegration } = await import("./nango-connect-ui");
-    await ensureNangoConnectorIntegration(input.connectorKey);
-    // The credential goes only to the service that was made ready for it.
+    await ensureNangoConnectorIntegration(input.connectorKey, nango);
+    // The same client makes the service ready and sends the credential to it, if it is still the one in use.
     const now = getNangoClientIfConfigured();
     if (now?.serverUrl !== nango.serverUrl || now?.secretKey !== nango.secretKey) {
       throw new Error("The settings of the connection service changed meanwhile. Nothing was imported. Try again.");

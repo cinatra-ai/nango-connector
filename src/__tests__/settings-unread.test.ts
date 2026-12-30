@@ -4,7 +4,7 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { sent, held } = vi.hoisted(() => ({ sent: [] as unknown[], held: { integration: null as unknown, duringSetup: () => {} } }));
+const { sent, held } = vi.hoisted(() => ({ sent: [] as unknown[], held: { integration: null as unknown, duringSetup: (_service: string) => {} } }));
 
 vi.mock("server-only", () => ({}));
 vi.mock("@nangohq/node", () => ({
@@ -21,7 +21,7 @@ vi.mock("@nangohq/node", () => ({
     updateIntegration = async (_: unknown, body: unknown) => void sent.push(["updateIntegration", body]);
     createIntegration = async () => {
       sent.push("createIntegration");
-      held.duringSetup();
+      held.duringSetup(this.serverUrl);
     };
     getConnection = async () => (sent.push("getConnection"), { id: 1 });
     getToken = async () => (sent.push("getToken"), "token");
@@ -160,6 +160,22 @@ it("an import that waits for its integration sends the credential only to the se
       expect(written).toHaveLength(1);
     }
   }
+});
+
+it("an import makes that service ready to which it sends the credential, also when the settings change and change back", async () => {
+  const [mine, other] = [{ serverUrl: "https://saved.test" }, { serverUrl: "https://other.test" }];
+  const madeReady: string[] = [];
+  failures = 0;
+  held.duringSetup = (service) => {
+    madeReady.push(service);
+    rows.nango = mine;
+  };
+  const imported = nango.importNangoConnection({ connectorKey: "a2aServer", providerConfigKey: "chat-key", connectionId: "c-1", credentials });
+  // While the import still loads the module of the setup.
+  rows.nango = other;
+  await imported;
+  expect(madeReady).toEqual(["https://saved.test"]);
+  expect(sent).toEqual(["listIntegrations", "createIntegration", ["post", "https://saved.test/connections"]]);
 });
 
 it("without a key there is no service: each of these calls answers with null", async () => {
