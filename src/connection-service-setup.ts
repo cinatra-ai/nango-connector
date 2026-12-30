@@ -35,6 +35,9 @@ const SERVER_URL_HELP_ENV_MANAGED =
 const SERVER_URL_HELP_DEFAULT =
   "Leave blank to use the default hosted service. Set this only if you run your own Nango instance.";
 
+const SERVER_URL_HELP_SAVED =
+  "Leave blank to keep the saved address. For the hosted service enter https://api.nango.dev.";
+
 export function makeConnectionServiceSetupProvider(
   requireManage: () => Promise<void>,
 ): ConnectionServiceSetupProvider {
@@ -60,7 +63,9 @@ export function makeConnectionServiceSetupProvider(
         kind: "url",
         required: false,
         placeholder: "https://api.nango.dev",
-        help: envManaged.serverUrl ? SERVER_URL_HELP_ENV_MANAGED : SERVER_URL_HELP_DEFAULT,
+        help: envManaged.serverUrl
+          ? SERVER_URL_HELP_ENV_MANAGED
+          : settings.serverUrl?.trim() || settings.unread ? SERVER_URL_HELP_SAVED : SERVER_URL_HELP_DEFAULT,
       };
       // An env-managed server URL wins host-side, so the field stays blank.
       const storedServerUrl = envManaged.serverUrl ? "" : (settings.serverUrl ?? "");

@@ -199,10 +199,10 @@ export function buildNangoUserEndUserId(userId: string) {
 }
 
 /**
- * The key and the address in use. `addressUnread` says that the saved address could not be read and the
- * environment sets none: no address then does not mean the hosted service, and the key is sent nowhere.
+ * The key and the address in use. `unread` says that the saved ones could not be read and the environment
+ * does not set both: no address then does not mean the hosted service, and the key is sent nowhere.
  */
-export function getNangoSettings(): NangoSettings & { addressUnread?: true } {
+export function getNangoSettings(): NangoSettings & { unread?: true } {
   const read = readStoredNangoSettings();
   const stored = read === "unread" ? {} : read;
 
@@ -223,7 +223,7 @@ export function getNangoSettings(): NangoSettings & { addressUnread?: true } {
   return {
     secretKey: env.secretKey || stored.secretKey,
     serverUrl: env.serverUrl || stored.serverUrl,
-    ...(read === "unread" && !env.serverUrl && { addressUnread: true }),
+    ...(read === "unread" && !(env.secretKey && env.serverUrl) && { unread: true }),
   };
 }
 
@@ -299,7 +299,7 @@ export function verifyNangoWebhookSignature(
 
 /**
  * Save the key and the address, once the service accepted the two that apply after the save. A blank value
- * keeps what is there, and so does a value that the environment fixes. When the service refuses them or
+ * keeps what is there. A value that the environment fixes takes no other one. When the service refuses them or
  * cannot be asked, nothing is stored, and the error says why in its `code`. Without a new value nothing is
  * asked, stored or sent.
  */
@@ -313,6 +313,10 @@ export async function saveNangoSettings(input: NangoSettings) {
     secretKey: (!fixed.secretKey && input.secretKey?.trim()) || inUse.secretKey,
     serverUrl: (!fixed.serverUrl && input.serverUrl?.trim()) || inUse.serverUrl,
   };
+  // An entered value that would not be used: its other half must not go to a service it was not meant for.
+  if ((["secretKey", "serverUrl"] as const).some((name) => fixed[name] && input[name]?.trim() && input[name].trim() !== inUse[name])) {
+    throw saveRefusal("set-by-environment");
+  }
   const isNewAddress = next.serverUrl !== inUse.serverUrl;
   if (!isNewAddress && next.secretKey === inUse.secretKey) return;
   // A key goes to a new address only when it was entered together with it.
@@ -335,6 +339,8 @@ export async function saveNangoSettings(input: NangoSettings) {
 
 /** Why the entered values were not saved. The host shows a sentence of its own for each code. */
 const SAVE_REFUSALS = {
+  "set-by-environment":
+    "The environment of this instance sets the secret key or the server URL. Nothing was changed. Leave that field blank, or change the value in the environment.",
   "secret-key-required":
     "A new server URL needs the secret key of that service with it. Nothing was changed. Enter both, then try again.",
   "secret-key-rejected":
@@ -407,8 +413,8 @@ export function getNangoStatus() {
   if (settings.secretKey?.trim()) {
     return {
       status: "connected" as const,
-      detail: settings.addressUnread
-        ? "The address of the connection service could not be read."
+      detail: settings.unread
+        ? "The saved settings of the connection service could not be read."
         : settings.serverUrl?.trim() ? `Using the configured connection service at ${settings.serverUrl.trim()}` : "Using the default hosted connection service.",
     };
   }
@@ -688,7 +694,7 @@ export async function clearNangoConnectionRecords(
 
 export function getNangoClient() {
   const settings = getNangoSettings();
-  if (settings.addressUnread) {
+  if (settings.unread) {
     throw new Error("The settings of the connection service could not be read. Try again.");
   }
   if (!settings.secretKey?.trim()) {

@@ -109,8 +109,8 @@ export async function NangoSettingsSection({ searchParams, redirectTo = "/config
   const hasKey = envManaged.secretKey || Boolean(settings.secretKey?.trim());
   // The page checks the key at the address where it is used now, and shows that address unless the environment sets it.
   // Only without a key it proposes one. An address that could not be read is neither asked nor replaced.
-  const serverUrlDefault = hasKey || settings.addressUnread ? (settings.serverUrl ?? "") : getDefaultServerUrl(settings.serverUrl);
-  const status = settings.addressUnread
+  const serverUrlDefault = hasKey || settings.unread ? (settings.serverUrl ?? "") : getDefaultServerUrl(settings.serverUrl);
+  const status = settings.unread
     ? { status: "error" as const, label: "Check failed", detail: "The saved settings could not be read. Load the page again." }
     : await checkNangoConnection({
         secretKey: settings.secretKey,
@@ -170,7 +170,11 @@ export async function NangoSettingsSection({ searchParams, redirectTo = "/config
                 />
               </InputGroup>
               <FieldDescription>
-                Local development defaults to the local Nango server.
+                {envManaged.serverUrl
+                  ? "Set by this instance's environment. Leave blank to keep it."
+                  : settings.serverUrl?.trim() || settings.unread
+                    ? "Leave blank to keep the saved address. For the hosted service enter https://api.nango.dev."
+                    : "Leave blank to use the default hosted service. For a local Nango enter its address."}
               </FieldDescription>
             </Field>
             <div className="flex flex-wrap gap-3">

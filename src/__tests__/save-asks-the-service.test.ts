@@ -106,6 +106,7 @@ beforeEach(() => {
 const httpError = (status: number) =>
   Object.assign(new Error("Request failed for new-key"), { response: { status, data: { error: "new-key" } } });
 const KEY = "The connection service (Nango) did not accept this secret key. Nothing was changed. Copy the secret key of your Nango environment, then try again.";
+const FIXED = "The environment of this instance sets the secret key or the server URL. Nothing was changed. Leave that field blank, or change the value in the environment.";
 const REQUIRED = "A new server URL needs the secret key of that service with it. Nothing was changed. Enter both, then try again.";
 const REACH = "The connection service (Nango) could not be reached. Nothing was changed. Check that it is running and that the server URL is right, then try again.";
 const FAILED = "The connection service (Nango) answered with an error. Nothing was changed. Check the server URL and the Nango server logs, then try again.";
@@ -184,7 +185,6 @@ describe.each(Object.entries(ROADS))("%s", (road, save) => {
     [{}, OLD, "", "https://new.test"],
     [{}, {}, "", "https://new.test"],
     [{ secretKey: "env-key" }, OLD, "", "https://new.test"],
-    [{ secretKey: "env-key" }, OLD, "new-key", "https://new.test"],
   ])("takes no new address without the key that goes there (environment %j, stored %j, key %j)", async (values, before, secretKey, serverUrl) => {
     env = values;
     stored = { ...before };
@@ -193,10 +193,25 @@ describe.each(Object.entries(ROADS))("%s", (road, save) => {
 
   it("leaves a value that the environment fixes as it is stored", async () => {
     env = { serverUrl: "https://env.test" };
-    await saves(form("new-key", "https://new.test"), asked("new-key", "https://env.test"), ...written({ ...OLD, secretKey: "new-key" }, "new-key", "https://env.test"));
+    for (const serverUrl of ["", "https://env.test"]) {
+      stored = { ...OLD };
+      await saves(form("new-key", serverUrl), asked("new-key", "https://env.test"), ...written({ ...OLD, secretKey: "new-key" }, "new-key", "https://env.test"));
+    }
     env = { secretKey: "env-key" };
     stored = { ...OLD };
     await saves(form("env-key", "https://new.test"), asked("env-key", "https://new.test"), ...written({ ...OLD, serverUrl: "https://new.test" }, "env-key", "https://new.test"));
+  });
+
+  // [the environment, the key and the address that are entered]
+  it.each<[Record<string, string>, string, string]>([
+    [{ serverUrl: "https://env.test" }, "new-key", "https://new.test"],
+    [{ serverUrl: "https://env.test" }, "", "https://new.test"],
+    [{ secretKey: "env-key" }, "new-key", ""],
+    [{ secretKey: "env-key" }, "new-key", "https://new.test"],
+    [{ secretKey: "env-key", serverUrl: "https://env.test" }, "new-key", "https://new.test"],
+  ])("takes no other value than the one of the environment (environment %j, key %j, address %j)", async (values, secretKey, serverUrl) => {
+    env = values;
+    await refuses(form(secretKey, serverUrl), "set-by-environment", FIXED);
   });
 
   // [the environment, what is stored, the key and the address that are entered]
@@ -205,9 +220,9 @@ describe.each(Object.entries(ROADS))("%s", (road, save) => {
     [{}, OLD, " old-key ", "https://old.test"],
     [{}, { secretKey: " old-key ", serverUrl: " https://old.test " }, "old-key", "https://old.test"],
     [{}, {}, "", ""],
-    [{ serverUrl: "https://env.test" }, OLD, "", "https://new.test"],
-    [{ secretKey: "env-key" }, OLD, "new-key", ""],
-    [{ secretKey: "env-key", serverUrl: "https://env.test" }, OLD, "new-key", "https://new.test"],
+    [{ serverUrl: "https://env.test" }, OLD, "", " https://env.test "],
+    [{ secretKey: "env-key" }, OLD, "env-key", ""],
+    [{ secretKey: "env-key", serverUrl: "https://env.test" }, OLD, "", ""],
   ])("sends and stores nothing without a new value (environment %j, stored %j, key %j, address %j)", async (values, before, secretKey, serverUrl) => {
     env = values;
     stored = { ...before };

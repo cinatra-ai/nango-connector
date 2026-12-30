@@ -129,6 +129,25 @@ describe.each(FORMS)("%s", (_name, open, [guard, ...after]) => {
     expect((await opened()).fields).toEqual({ secretKey: "", serverUrl: "" });
   });
 
+  it("says what a blank address means", async () => {
+    const KEEPS = "Leave blank to keep the saved address. For the hosted service enter https://api.nango.dev.";
+    expect((await opened()).markup).toContain(KEEPS);
+    for (const settings of [{}, { secretKey: "kept-key" }]) {
+      stored = settings;
+      const { markup } = await opened();
+      expect(markup).not.toContain(KEEPS);
+      expect(markup).toContain("Leave blank to use the default hosted service.");
+    }
+    read = () => {
+      throw new Error("Timed out while executing Postgres query");
+    };
+    expect((await opened()).markup).toContain(KEEPS);
+    env = { serverUrl: "https://env.test" };
+    const { markup } = await opened();
+    expect(markup).not.toContain(KEEPS);
+    expect(markup).toContain("Set by this instance's environment");
+  });
+
   it("asks for a key where the saved one is blank", async () => {
     stored = { secretKey: "  " };
     const form = await opened();
@@ -176,7 +195,7 @@ describe("while the saved settings cannot be read", () => {
     throw new Error("Timed out while executing Postgres query");
   };
 
-  it.each<Record<string, string>>([{}, { secretKey: "env-key" }])("the page asks nobody and proposes no address, with %o in the environment", async (values) => {
+  it.each<Record<string, string>>([{}, { secretKey: "env-key" }, { serverUrl: "https://env.test" }])("the page asks nobody and proposes no address, with %o in the environment", async (values) => {
     env = values;
     read = notRead;
     const { fields, markup } = await settingsPage();
@@ -185,17 +204,17 @@ describe("while the saved settings cannot be read", () => {
     expect(markup).toContain("The saved settings could not be read.");
   });
 
-  it("the page asks at the address of the environment, which needs no saved one", async () => {
+  it("the page asks with the key and the address of the environment, which need no saved ones", async () => {
     env = { secretKey: "env-key", serverUrl: "https://env.test" };
     read = notRead;
     await settingsPage();
     expect(log).toEqual([["status", "https://env.test/integrations", { Authorization: "Bearer env-key" }]]);
   });
 
-  it("no other request gets a client, except with the address of the environment", async () => {
+  it("no other request gets a client, except with the key and the address of the environment", async () => {
     read = notRead;
     env = { secretKey: "env-key" };
-    expect(getNangoStatus().detail).toBe("The address of the connection service could not be read.");
+    expect(getNangoStatus().detail).toBe("The saved settings of the connection service could not be read.");
     expect(getNangoClient).toThrow("The settings of the connection service could not be read. Try again.");
     env = { secretKey: "env-key", serverUrl: "https://env.test" };
     await getNangoClient().listIntegrations();
