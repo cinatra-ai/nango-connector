@@ -425,6 +425,8 @@ async function applyNangoConnectUINoWatermark(nango: InstanceType<typeof Nango>)
   );
 }
 
+const SETTINGS_UNREAD = "The settings of the connection service could not be read. Try again.";
+
 /** Whether requests can be sent now: as `getNangoClient` decides it. */
 export function isNangoConfigured() {
   const settings = getNangoSettings();
@@ -435,8 +437,10 @@ export function getNangoStatus() {
   return nangoStatusOf(getNangoSettings());
 }
 
+/** The addresses for the connect window. Without them it opens at the hosted service, so settings that could not be read are an error. */
 export function getNangoFrontendConfig(): NangoFrontendConfig {
   const settings = getNangoSettings();
+  if (settings.unread) throw new Error(SETTINGS_UNREAD);
   const serverUrl = settings.serverUrl?.trim();
   // `NANGO_PUBLIC_CONNECT_URL` is declared in this package's manifest
   // `cinatra.envOverrides` (`settings:connectUrl`) and resolved HOST-SIDE. It
@@ -469,8 +473,10 @@ export function getNangoFrontendConfig(): NangoFrontendConfig {
   };
 }
 
+/** The callback address. Empty while the address of the service could not be read: this is called while the app starts, so it is no error. */
 export function getNangoOAuthCallbackUrl() {
   const settings = getNangoSettings();
+  if (settings.unread && !settings.serverUrl?.trim()) return "";
   const baseUrl = settings.serverUrl?.trim() || "https://api.nango.dev";
 
   try {
@@ -708,7 +714,7 @@ export function getNangoClient() {
 
 function usableNangoClientFor(settings: ReturnType<typeof getNangoSettings>) {
   if (settings.unread) {
-    throw new Error("The settings of the connection service could not be read. Try again.");
+    throw new Error(SETTINGS_UNREAD);
   }
   if (!settings.secretKey?.trim()) {
     throw new Error("The connection service is not configured. Set NANGO_SECRET_KEY or save a secret key in Cinatra.");

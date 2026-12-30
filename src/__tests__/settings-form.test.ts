@@ -26,7 +26,7 @@ vi.mock("@nangohq/node", () => ({
 
 import { _resetNangoConfigStoreForTests, setNangoConfigStore } from "../config-store";
 import { makeConnectionServiceSetupProvider } from "../connection-service-setup";
-import { getNangoClient, getNangoStatus, isNangoConfigured } from "../nango";
+import { getNangoClient, getNangoFrontendConfig, getNangoOAuthCallbackUrl, getNangoStatus, isNangoConfigured } from "../nango";
 import { NangoSettingsSection } from "../pages/nango-settings-page";
 
 const KEPT = { secretKey: "kept-key", serverUrl: "https://kept.test" };
@@ -34,6 +34,8 @@ let stored: Record<string, unknown>;
 let env: Record<string, string>;
 /** The read of the saved settings. */
 let read: () => unknown;
+/** What was read from the database, in its order. */
+const reads: string[] = [];
 
 /** The form as a browser shows it, and what a submit of it ends with. */
 type Form = { markup: string; keyIsRequired: boolean; fields: Record<string, string>; submit: (entered: Record<string, string>) => Promise<unknown> };
@@ -102,7 +104,10 @@ beforeEach(() => {
   read = () => stored;
   _resetNangoConfigStoreForTests();
   setNangoConfigStore({
-    read: (id, fallback) => (id === "nango" ? (read() as never) : fallback),
+    read: (id, fallback) => {
+      reads.push(id);
+      return id === "nango" ? (read() as never) : fallback;
+    },
     write: (id, value) => {
       log.push(["written", id, value]);
       stored = value as Record<string, unknown>;
@@ -379,6 +384,21 @@ describe.each(CASES)("with $env in the environment and $saved saved $failure", (
     expect(log).toEqual(sends ? [["asked", { secretKey: uses.key, ...(host && { host }) }]] : []);
   });
 
+  it("the connect window and the callback get the address in use, and none while it is not known", () => {
+    if (uses === "unread") {
+      for (const more of [{}, { connectUrl: "https://window.test" }] as Record<string, string>[]) {
+        env = { ...values, ...more };
+        expect(getNangoFrontendConfig).toThrow(new Error("The settings of the connection service could not be read. Try again."));
+        // The environment can set the address alone: then the callback is known.
+        expect(getNangoOAuthCallbackUrl()).toBe(values.serverUrl ? `${values.serverUrl}/oauth/callback` : "");
+      }
+      return;
+    }
+    const address = values.serverUrl ?? (saved as Partial<typeof KEPT>).serverUrl;
+    expect(getNangoFrontendConfig()).toEqual(address ? { apiURL: address, baseURL: address } : {});
+    expect(getNangoOAuthCallbackUrl()).toBe(`${address ?? "https://api.nango.dev"}/oauth/callback`);
+  });
+
   it("the page asks with the same key at the same address, or says why it asks nobody", async () => {
     const { markup, keyIsRequired } = await settingsPage();
     expect(log).toEqual(typeof uses === "object" ? [["asked", { secretKey: uses.key, ...(uses.host && { host: uses.host }) }]] : []);
@@ -397,12 +417,14 @@ describe.each(CASES)("with $env in the environment and $saved saved $failure", (
 
   it.each(FORMS)("a save of a key on %s asks at the address in use, or changes nothing", async (_name, open, [guard, ...after]) => {
     const form = await open();
-    log.length = 0;
+    log.length = reads.length = 0;
     // Not the proposed or shown address: a blank field keeps the one in use.
     const refusal = await form.submit({ secretKey: "new-key", serverUrl: "" });
     if (typeof save === "string") {
       expect(refusal).toMatchObject({ code: save });
       expect(log).toEqual([guard]);
+      // The environment sets both, or the form saw no settings: the database is not asked at all. Otherwise once.
+      expect(reads).toEqual((values.secretKey && values.serverUrl) || saved === "unread" ? [] : ["nango"]);
       return;
     }
     expect(refusal).toBeUndefined();
