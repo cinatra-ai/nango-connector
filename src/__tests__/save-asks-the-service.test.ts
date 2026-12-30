@@ -15,13 +15,14 @@ vi.mock("server-only", () => ({}));
 vi.mock("next/navigation", () => ({ redirect: (to: string) => void redirects.push(to) }));
 vi.mock("@nangohq/node", () => ({
   Nango: class {
+    defaults: Record<string, unknown> = {};
     http = {
-      defaults: {} as Record<string, unknown>,
+      defaults: this.defaults,
       get: async (url: string, options: { headers: object }) => {
-        log.push(["GET", url, options.headers]);
+        log.push(["GET", url, options.headers, this.defaults.maxContentLength]);
         return { data: {} };
       },
-      put: async (url: string, _body: unknown, options: { headers: object }) => void log.push(["PUT", url, options.headers]),
+      put: async (url: string, _body: unknown, options: { headers: object }) => void log.push(["PUT", url, options.headers, this.defaults.maxContentLength]),
     };
     serverUrl: string;
     secretKey: string;
@@ -61,7 +62,7 @@ const asked = (secretKey: string, host?: string) => [
 /** What is stored, and then what the connect window is told, at the same address and with the same key. */
 const written = (value: object, secretKey: string, host = "https://hosted.test") => [
   ["written", "nango", value],
-  ...["GET", "PUT"].map((method) => [method, `${host}/api/v1/connect-ui-administration?env=prod`, { Authorization: `Bearer ${secretKey}` }]),
+  ...["GET", "PUT"].map((method) => [method, `${host}/api/v1/connect-ui-administration?env=prod`, { Authorization: `Bearer ${secretKey}` }, 5_000_000]),
 ];
 /** What is written to the console. */
 const consoleOutput = (["error", "warn", "log", "info"] as const).map((method) => vi.spyOn(console, method).mockImplementation(() => {}));
@@ -129,7 +130,8 @@ const REFUSALS: [what: string, answer: () => Promise<unknown>, code: string, mes
   ["a list of something else", async () => ({ configs: [{ unique_key: "chat" }, { name: "mail" }] }), "service-unavailable", FAILED],
   ["an integration without a name", async () => ({ configs: [{ unique_key: "chat" }, { unique_key: "" }] }), "service-unavailable", FAILED],
   ["an integration with a blank name", async () => ({ configs: [{ unique_key: "  " }] }), "service-unavailable", FAILED],
-  ["nothing", async () => null, "service-unavailable", FAILED],
+  // The client cannot read an empty answer.
+  ["nothing", () => Promise.reject(new TypeError("null has no data of new-key")), "unreachable", REACH],
   ["no answer", () => Promise.reject(Object.assign(new Error("connect new-key"), { code: "ECONNREFUSED" })), "unreachable", REACH],
 ];
 
@@ -225,7 +227,9 @@ describe.each(Object.entries(ROADS))("%s", (road, save) => {
   it.each<[Record<string, string>, string, string]>([
     [{ serverUrl: "https://env.test" }, "new-key", "https://new.test"],
     [{ serverUrl: "https://env.test" }, "", "https://new.test"],
+    [{ serverUrl: "https://env.test" }, "new-key", "https://old.test"],
     [{ secretKey: "env-key" }, "new-key", ""],
+    [{ secretKey: "env-key" }, "old-key", ""],
     [{ secretKey: "env-key" }, "new-key", "https://new.test"],
     [{ secretKey: "env-key", serverUrl: "https://env.test" }, "new-key", "https://new.test"],
   ])("takes no other value than the one of the environment (environment %j, key %j, address %j)", async (values, secretKey, serverUrl) => {

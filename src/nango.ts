@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { Nango, type ApiKeyCredentials, type BasicApiCredentials, type OAuth2Credentials } from "@nangohq/node";
 import { getNangoConfigStore } from "./config-store";
 import { GOOGLE_USERINFO_BASE_URL, GOOGLE_USERINFO_ENDPOINT } from "./google-account-identity";
+import { askNangoForIntegrations, boundedNangoClientFor, isSendableKey, nangoClientFor, nangoStatusOf, readErrorStatus } from "./connection-service";
 
 export type NangoSettings = {
   secretKey?: string;
@@ -336,20 +337,7 @@ export async function saveNangoSettings(input: NangoSettings) {
   applyNangoConnectUINoWatermark(boundedNangoClientFor(next)).catch(() => null);
 }
 
-/**
- * Whether the key can be sent to this address. A user name or a password in it would be sent in place of the key, and
- * every call adds its own path at the end, which a query or a fragment would swallow.
- */
-function isUsableServerUrl(address: string): boolean {
-  if (/[?#]/.test(address) || !URL.canParse(address)) return false;
-  const { protocol, username, password } = new URL(address);
-  return /^https?:$/.test(protocol) && !username && !password;
-}
-
-/** The HTTP client leaves other characters out of the key it sends, so another key than this one would be checked. */
-const isSendableKey = (key: string) => /^[\x21-\x7e]+$/.test(key);
-
-/** Why the entered values were not saved. The host shows a sentence of its own for each code. */
+/** Why the entered values were not saved. The host can show a sentence of its own for each code. */
 const SAVE_REFUSALS = {
   "changed-meanwhile": "The settings were changed meanwhile. Nothing was saved. Load the page again, then try again.",
   "set-by-environment":
@@ -365,43 +353,6 @@ const SAVE_REFUSALS = {
 } as const;
 
 const saveRefusal = (code: keyof typeof SAVE_REFUSALS) => Object.assign(new Error(SAVE_REFUSALS[code]), { code });
-
-/** More than any real list of integrations: an answer is read up to here, counted as it is once unpacked. */
-const LARGEST_ANSWER_BYTES = 5_000_000;
-
-function boundedNangoClientFor(settings: NangoSettings) {
-  const nango = nangoClientFor(settings);
-  nango.http.defaults.maxContentLength = LARGEST_ANSWER_BYTES;
-  return nango;
-}
-
-/**
- * Ask the service at this address for its integrations with this key, for the save and for the settings page. The answer
- * is "accepted", the HTTP status of a refusal, "another answer" where a server gives no list of integrations or a too
- * large one, or "unreachable", also for an address or a key that is not sent. An error of the client can repeat the
- * key, so it does not go on.
- */
-export async function askNangoForIntegrations(
-  settings: NangoSettings,
-  milliseconds: number,
-): Promise<"accepted" | "another answer" | "unreachable" | number> {
-  const secretKey = settings.secretKey?.trim() ?? "";
-  const serverUrl = settings.serverUrl?.trim();
-  if (!isSendableKey(secretKey) || (serverUrl && !isUsableServerUrl(serverUrl))) return "unreachable";
-  try {
-    const nango = boundedNangoClientFor({ secretKey, serverUrl });
-    // For the whole answer: a server that sends a little at a time does not keep the caller waiting.
-    nango.http.defaults.signal = AbortSignal.timeout(milliseconds);
-    const answer: { configs?: unknown } | null = await nango.listIntegrations();
-    const list = answer?.configs;
-    // Another server can answer this address with a page.
-    const isList = Array.isArray(list) && list.every((entry) => typeof entry?.unique_key === "string" && entry.unique_key.trim());
-    return isList ? "accepted" : "another answer";
-  } catch (error) {
-    // The client gives this code, without a status, to an answer that is too large.
-    return readErrorStatus(error) ?? ((error as { code?: unknown } | null)?.code === "ERR_BAD_RESPONSE" ? "another answer" : "unreachable");
-  }
-}
 
 /** Throws the refusal of a save, unless the service accepts the two. */
 async function checkNangoSettings(settings: NangoSettings): Promise<void> {
@@ -448,28 +399,6 @@ export function isNangoConfigured() {
 
 export function getNangoStatus() {
   return nangoStatusOf(getNangoSettings());
-}
-
-/** The status with settings that were read already. */
-export function nangoStatusOf(settings: ReturnType<typeof getNangoSettings>) {
-  if (settings.unread) {
-    return {
-      status: "not_connected" as const,
-      detail: "The saved settings of the connection service could not be read.",
-    };
-  }
-
-  if (settings.secretKey?.trim()) {
-    return {
-      status: "connected" as const,
-      detail: settings.serverUrl?.trim() ? `Using the configured connection service at ${settings.serverUrl.trim()}` : "Using the default hosted connection service.",
-    };
-  }
-
-  return {
-    status: "not_connected" as const,
-    detail: "Add a secret key to enable API and OAuth connections.",
-  };
 }
 
 export function getNangoFrontendConfig(): NangoFrontendConfig {
@@ -751,23 +680,6 @@ export function getNangoClient() {
   return nangoClientFor(settings);
 }
 
-function nangoClientFor(settings: NangoSettings) {
-  const nango = new Nango({
-    secretKey: settings.secretKey ?? "",
-    ...(settings.serverUrl?.trim() ? { host: settings.serverUrl.trim() } : {}),
-  });
-
-  // The Nango SDK uses Axios internally. Disabling proxy auto-detection avoids
-  // Node's legacy `url.parse()` path from surfacing as a dev-time deprecation warning.
-  nango.http.defaults.proxy = false;
-
-  // Requests go only to the configured service address: a redirect answer
-  // fails the call instead of being followed.
-  nango.http.defaults.maxRedirects = 0;
-
-  return nango;
-}
-
 type IntegrationCredentials =
   | {
       type: "OAUTH2";
@@ -782,12 +694,6 @@ type NangoOAuth2IntegrationCredentials = {
   clientSecret?: string;
   scopes?: string;
 };
-
-function readErrorStatus(error: unknown): number | undefined {
-  if (!error || typeof error !== "object") return undefined;
-  const candidate = error as { response?: { status?: number }; status?: number };
-  return candidate.response?.status ?? candidate.status;
-}
 
 const CONNECTION_CODES = new Set([
   "ECONNREFUSED", "ECONNRESET", "ECONNABORTED", "ETIMEDOUT", "EPIPE",

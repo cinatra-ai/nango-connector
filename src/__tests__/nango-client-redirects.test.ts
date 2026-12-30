@@ -8,7 +8,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { askNangoForIntegrations, getNangoClient, importNangoConnection, saveNangoSettings } from "../nango";
+import { askNangoForIntegrations } from "../connection-service";
+import { getNangoClient, importNangoConnection, saveNangoSettings } from "../nango";
 import { _resetNangoConfigStoreForTests, setNangoConfigStore } from "../config-store";
 
 const servers: Server[] = [];
@@ -115,6 +116,30 @@ describe("the question before a save", () => {
     }
     await expect(saveNangoSettings({ secretKey: "entered-test-key", serverUrl: address })).rejects.toMatchObject({ code: "service-unavailable" });
     expect(write).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing with settings that could not be read", async () => {
+    let requests = 0;
+    const address = await startServer((_req, res) => {
+      requests += 1;
+      res.writeHead(200, { "content-type": "application/json" }).end('{"data":[]}');
+    });
+    const settings = { secretKey: "entered-test-key", serverUrl: address };
+    expect(await askNangoForIntegrations({ ...settings, unread: true }, 10_000)).toBe("unreachable");
+    expect(requests).toBe(0);
+    expect(await askNangoForIntegrations(settings, 10_000)).toBe("accepted");
+    expect(requests).toBe(1);
+  });
+
+  it("takes an answer that breaks off for no answer of the service", async () => {
+    for (const headers of [{}, { "content-encoding": "gzip" }]) {
+      const address = await startServer((_req, res) => {
+        res.writeHead(200, { "content-type": "application/json", ...headers });
+        // The first bytes arrive; packed ones would begin otherwise.
+        res.write('{"data":[', () => "content-encoding" in headers ? res.end() : res.destroy());
+      });
+      expect(await askNangoForIntegrations({ secretKey: "entered-test-key", serverUrl: address }, 10_000)).toBe("another answer");
+    }
   });
 
   it("follows no redirect", async () => {

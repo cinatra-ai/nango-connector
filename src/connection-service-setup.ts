@@ -14,7 +14,8 @@
 
 import type { ConnectionServiceSetupProvider } from "@cinatra-ai/sdk-extensions";
 import { saveNangoSettingsFromForm } from "./actions-core";
-import { getNangoSettings, getNangoSettingsEnvManaged, nangoStatusOf } from "./nango";
+import { nangoStatusOf } from "./connection-service";
+import { getNangoSettings, getNangoSettingsEnvManaged } from "./nango";
 
 type ConnectionServiceSetup = Awaited<ReturnType<ConnectionServiceSetupProvider["describe"]>>;
 type ConnectionServiceSetupField = ConnectionServiceSetup["fields"][number];

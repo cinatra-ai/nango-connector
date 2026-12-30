@@ -243,6 +243,7 @@ const STATES: State[] = [
   { env: ENV, saved: {}, uses: { key: "env-key", host: "https://env.test" }, save: "set-by-environment" },
   { env: ENV, saved: "unread", uses: { key: "env-key", host: "https://env.test" }, save: "unread" },
   { env: { secretKey: "env-key" }, saved: KEPT, uses: { key: "env-key", host: "https://kept.test" }, save: "set-by-environment" },
+  { env: { secretKey: "env-key" }, saved: { serverUrl: "https://kept.test" }, uses: { key: "env-key", host: "https://kept.test" }, save: "set-by-environment" },
   { env: { secretKey: "env-key" }, saved: {}, uses: { key: "env-key" }, save: "set-by-environment" },
   { env: { secretKey: "env-key" }, saved: "unread", uses: "unread", save: "unread" },
   { env: { serverUrl: "https://env.test" }, saved: KEPT, uses: { key: "kept-key", host: "https://env.test" }, save: { host: "https://env.test" } },
@@ -319,11 +320,20 @@ it("the page without a key proposes the local address and asks for a key", async
   expect(log).toEqual([]);
 });
 
-it("the page says that the service cannot be reached without the text of the error", async () => {
-  vi.unstubAllGlobals();
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+it("the page says that the service cannot be reached, without the text of the error, which has the key in it", async () => {
+  stored = { secretKey: "kept-key", serverUrl: "https://kept.test" };
+  answer = () => Promise.reject(new Error("not sent: Bearer kept-key"));
+  const { markup } = await settingsPage();
+  expect(log).toEqual([["asked", { secretKey: "kept-key", host: "https://kept.test" }]]);
+  expect(markup).toContain("Unable to reach the connection service.");
+  expect(markup).not.toContain("kept-key");
+  expect(markup).not.toContain("not sent");
+});
+
+it("the page sends nothing with a key that would be changed on the way", async () => {
   stored = { secretKey: "kept\nkey", serverUrl: "https://kept.test" };
   const { markup } = await settingsPage();
+  expect(log).toEqual([]);
   expect(markup).toContain("Unable to reach the connection service.");
-  expect(markup).not.toMatch(/kept\nkey|kept\\nkey/);
+  expect(markup).not.toMatch(/kept\s+key/);
 });

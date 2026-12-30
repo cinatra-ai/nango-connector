@@ -1,5 +1,6 @@
 import { saveNangoConnectionAction } from "../actions";
-import { askNangoForIntegrations, getNangoSettings, getNangoSettingsEnvManaged } from "../nango";
+import { askNangoForIntegrations } from "../connection-service";
+import { getNangoSettings, getNangoSettingsEnvManaged } from "../nango";
 import { isNangoDevelopmentRuntime } from "../runtime-store";
 import { Alert, AlertDescription, AlertTitle } from "@cinatra-ai/design-primitives";
 import { Button } from "@cinatra-ai/design-primitives";
