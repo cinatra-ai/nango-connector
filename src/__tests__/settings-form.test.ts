@@ -212,6 +212,14 @@ describe.each(FORMS)("%s", (_name, open, [guard, ...after]) => {
     }
   });
 
+  it("goes on when only the saved key was replaced after the form was opened, at the address it was opened with", async () => {
+    const form = await opened();
+    stored = { ...KEPT, secretKey: "other-key" };
+    expect(await form.submit({ secretKey: "new-key" })).toBeUndefined();
+    const next = { ...KEPT, secretKey: "new-key" };
+    expect(log).toEqual([guard, ["asked", { secretKey: "new-key", host: "https://kept.test" }], ["written", "nango", next], ...after]);
+  });
+
   it("saves a new key alone, and a new address with its key", async () => {
     for (const entered of [{ secretKey: "new-key" }, { secretKey: "new-key", serverUrl: "https://new.test" }] as Record<string, string>[]) {
       stored = { ...KEPT };
@@ -356,6 +364,14 @@ it("the page without a key proposes the local address and asks for a key", async
   expect(form.markup).not.toContain("Leave blank to keep");
   expect(form.keyIsRequired).toBe(true);
   expect(log).toEqual([]);
+  expect(await form.submit({ secretKey: "new-key" })).toBeUndefined();
+  const pair = { secretKey: "new-key", serverUrl: "http://localhost:3003" };
+  expect(log).toEqual([
+    ["guard", "@cinatra-ai/nango-connector", "manage"],
+    ["asked", { secretKey: "new-key", host: "http://localhost:3003" }],
+    ["written", "nango", pair],
+    ["redirect", "/done"],
+  ]);
 });
 
 it("the page says that the service cannot be reached, without the text of the error, which has the key in it", async () => {

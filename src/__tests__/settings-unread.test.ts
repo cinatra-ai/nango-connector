@@ -234,8 +234,8 @@ it.each(FROM_THE_SERVICE)("%s: a client is written only to the service that it w
   let readings = 0;
   rows = { get nango() { return ++readings === 2 ? OTHER : saved; } };
   held.during = (call, service) => void asked.push([call, service]);
-  await ensureNangoConnectorIntegration(connectorKey).catch(() => {});
-  expect(asked.filter(([, service]) => service !== "https://saved.test")).toEqual([]);
+  await expect(ensureNangoConnectorIntegration(connectorKey)).rejects.toThrow(new Error(CHANGED));
+  expect(asked).toEqual(all.slice(0, 2));
 });
 
 it.each(FROM_THE_SERVICE)("%s: an answer that is not the asked integration is a failed read, and nothing is written", async (connectorKey) => {
