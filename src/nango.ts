@@ -296,42 +296,35 @@ export function verifyNangoWebhookSignature(
 /**
  * Save the key and the address, once the service accepted the two that apply after the save. A blank value
  * keeps what is there, and so does a value that the environment fixes. When the service refuses them or
- * cannot be asked, nothing is stored, and the error says why in its `code`.
+ * cannot be asked, nothing is stored, and the error says why in its `code`. Without a new value nothing is
+ * asked, stored or sent.
  */
 export async function saveNangoSettings(input: NangoSettings) {
-  const fixed = getNangoSettingsEnvManaged();
-  const entered = {
-    secretKey: (!fixed.secretKey && input.secretKey?.trim()) || undefined,
-    serverUrl: (!fixed.serverUrl && input.serverUrl?.trim()) || undefined,
+  // One reading for the check and for the write, so that what is stored is what was checked. It is not
+  // `readStoredNangoSettings`, which takes a database that does not answer for empty settings.
+  const stored = getNangoConfigStore().read<NangoSettings>(NANGO_CONNECTOR_ID, {});
+  const fixed = getNangoConfigStore().resolveEnvOverrides?.() ?? {};
+  const inUse = { secretKey: (fixed.secretKey || stored.secretKey)?.trim(), serverUrl: (fixed.serverUrl || stored.serverUrl)?.trim() };
+  const next = {
+    secretKey: (!fixed.secretKey && input.secretKey?.trim()) || inUse.secretKey,
+    serverUrl: (!fixed.serverUrl && input.serverUrl?.trim()) || inUse.serverUrl,
   };
-  // Another save can end while the service is asked. Then the two that apply now are asked about.
-  for (let accepted: NangoSettings | null = null; ; ) {
-    const inUse = getNangoSettings();
-    const next = { secretKey: entered.secretKey ?? inUse.secretKey?.trim(), serverUrl: entered.serverUrl ?? inUse.serverUrl?.trim() };
-    const isNewAddress = next.serverUrl !== inUse.serverUrl?.trim();
-    if (!next.secretKey || (!isNewAddress && next.secretKey === inUse.secretKey?.trim())) break;
-    if (accepted?.secretKey === next.secretKey && accepted.serverUrl === next.serverUrl) break;
-    // A key goes to a new address only when it was entered together with it.
-    if (isNewAddress && input.secretKey?.trim() !== next.secretKey) throw saveRefusal("secret-key-required");
-    await checkNangoSettings(next);
-    accepted = next;
-  }
+  const isNewAddress = next.serverUrl !== inUse.serverUrl;
+  if (!isNewAddress && next.secretKey === inUse.secretKey) return;
+  // A key goes to a new address only when it was entered together with it.
+  if (!next.secretKey || (isNewAddress && input.secretKey?.trim() !== next.secretKey)) throw saveRefusal("secret-key-required");
+  // The HTTP client leaves such characters out of the key it sends, so another key than this one would be checked.
+  if (/[^\x21-\x7e]/.test(next.secretKey)) throw saveRefusal("secret-key-rejected");
+  await checkNangoSettings(next);
 
-  const current = readStoredNangoSettings();
   getNangoConfigStore().write(NANGO_CONNECTOR_ID, {
-    ...current,
-    secretKey: entered.secretKey ?? current.secretKey,
-    serverUrl: entered.serverUrl ?? current.serverUrl,
+    ...stored,
+    ...(!fixed.secretKey && { secretKey: next.secretKey }),
+    ...(!fixed.serverUrl && { serverUrl: next.serverUrl }),
   } satisfies NangoSettings);
 
-  // Best-effort: disable Nango Connect UI watermark on every key save.
-  // Silently ignored if the plan doesn't support it or the API call fails.
-  try {
-    const nango = getNangoClient();
-    applyNangoConnectUINoWatermark(nango).catch(() => null);
-  } catch {
-    // getNangoClient throws when no secret key — safe to ignore
-  }
+  // Best-effort: disable the watermark of the connect window. The plan can refuse it.
+  applyNangoConnectUINoWatermark(nangoClientFor(next)).catch(() => null);
 }
 
 /** Why the entered values were not saved. The host shows a sentence of its own for each code. */
@@ -355,9 +348,9 @@ async function checkNangoSettings(settings: NangoSettings): Promise<void> {
     const nango = nangoClientFor(settings);
     // For the whole answer: a server that sends a little at a time does not keep the save waiting.
     nango.http.defaults.signal = AbortSignal.timeout(10_000);
-    const { configs } = await nango.listIntegrations();
+    const answer: { configs?: unknown } | null = await nango.listIntegrations();
     // Another server can answer this address with a page.
-    if (Array.isArray(configs)) return;
+    if (Array.isArray(answer?.configs)) return;
     code = "service-unavailable";
   } catch (error) {
     const status = readErrorStatus(error);

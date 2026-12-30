@@ -1,23 +1,33 @@
 // A new key or address is stored only after the connection service accepted it.
 // A refused one leaves the working settings as they are, and the reason goes to
-// the caller as a code that the host has a sentence for.
+// the caller as a code that the host has a sentence for. Every request to the
+// service is noted, those after the save too.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { log, service } = vi.hoisted(() => ({
+const { log, redirects, service } = vi.hoisted(() => ({
   log: [] as unknown[],
+  redirects: [] as string[],
   service: { answer: async (): Promise<unknown> => ({ configs: [] }) },
 }));
 
 vi.mock("server-only", () => ({}));
-vi.mock("next/navigation", () => ({ redirect: (to: string) => log.push(["redirect", to]) }));
+vi.mock("next/navigation", () => ({ redirect: (to: string) => void redirects.push(to) }));
 vi.mock("@nangohq/node", () => ({
   Nango: class {
-    http = { defaults: {} as Record<string, unknown>, get: async () => ({ data: {} }), put: async () => undefined };
-    serverUrl = "https://nango.test";
+    http = {
+      defaults: {} as Record<string, unknown>,
+      get: async (url: string, options: { headers: object }) => {
+        log.push(["GET", url, options.headers]);
+        return { data: {} };
+      },
+      put: async (url: string, _body: unknown, options: { headers: object }) => void log.push(["PUT", url, options.headers]),
+    };
+    serverUrl: string;
     secretKey: string;
     constructor(private input: { secretKey: string; host?: string }) {
       this.secretKey = input.secretKey;
+      this.serverUrl = input.host ?? "https://hosted.test";
     }
     listIntegrations = () => {
       log.push(["asked", this.input, { ...this.http.defaults, signal: this.http.defaults.signal instanceof AbortSignal }]);
@@ -33,6 +43,8 @@ import { makeConnectionServiceSetupProvider } from "../connection-service-setup"
 const OLD = { secretKey: "old-key", serverUrl: "https://old.test", other: "stays" };
 let stored: Record<string, unknown>;
 let env: Record<string, string>;
+/** The error of the next reading. */
+let unreadable: Error | null;
 
 const guard = async () => void log.push("guard");
 const ROADS = {
@@ -44,7 +56,17 @@ const asked = (secretKey: string, host?: string) => [
   host === undefined ? { secretKey } : { secretKey, host },
   { proxy: false, maxRedirects: 0, signal: true },
 ];
-const written = (value: object) => ["written", "nango", value];
+/** What is stored, and then what the connect window is told, at the same address and with the same key. */
+const written = (value: object, secretKey: string, host = "https://hosted.test") => [
+  ["written", "nango", value],
+  ...["GET", "PUT"].map((method) => [method, `${host}/api/v1/connect-ui-administration?env=prod`, { Authorization: `Bearer ${secretKey}` }]),
+];
+/** The save, until everything it started has ended. */
+const ended = async (save: Promise<unknown> | unknown) => {
+  const end = await Promise.resolve(save).catch((reason: unknown) => reason);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  return end;
+};
 
 function form(secretKey: string, serverUrl: string) {
   const data = new FormData();
@@ -55,12 +77,19 @@ function form(secretKey: string, serverUrl: string) {
 
 beforeEach(() => {
   log.length = 0;
+  redirects.length = 0;
   stored = { ...OLD };
   env = {};
+  unreadable = null;
   service.answer = async () => ({ configs: [] });
   _resetNangoConfigStoreForTests();
   setNangoConfigStore({
-    read: (id, fallback) => (id === "nango" ? (stored as never) : fallback),
+    read: (id, fallback) => {
+      const error = unreadable;
+      unreadable = null;
+      if (error) throw error;
+      return id === "nango" ? (stored as never) : fallback;
+    },
     write: (id, value) => {
       log.push(["written", id, value]);
       stored = value as Record<string, unknown>;
@@ -84,82 +113,99 @@ const REFUSALS: [what: string, answer: () => Promise<unknown>, code: string, mes
   ["302", () => Promise.reject(httpError(302)), "service-unavailable", FAILED],
   ["404", () => Promise.reject(httpError(404)), "service-unavailable", FAILED],
   ["a page of another server", async () => ({ configs: undefined }), "service-unavailable", FAILED],
+  ["nothing", async () => null, "service-unavailable", FAILED],
   ["no answer", () => Promise.reject(Object.assign(new Error("connect new-key"), { code: "ECONNREFUSED" })), "unreachable", REACH],
 ];
 
 describe.each(Object.entries(ROADS))("%s", (road, save) => {
-  const redirected = road === "the save action" ? [["redirect", "/configuration/environment?tab=connections"]] : [];
-
-  it.each(REFUSALS)("stores nothing when the service answers with %s", async (_what, answer, code, message) => {
-    service.answer = answer;
-    const error = await Promise.resolve(save(form("new-key", ""))).catch((reason: unknown) => reason);
+  /** A good save: what was called, and where the road ends. */
+  const saves = async (data: FormData, ...calls: unknown[]) => {
+    log.length = 0;
+    redirects.length = 0;
+    expect(await ended(save(data))).toBeUndefined();
+    expect(log).toEqual(["guard", ...calls]);
+    expect(redirects).toEqual(road === "the save action" ? ["/configuration/environment?tab=connections"] : []);
+  };
+  /** A refused save: what was called, with nothing stored and no way on. */
+  const refuses = async (data: FormData, code: string, message: string, ...calls: unknown[]) => {
+    const error = await ended(save(data));
     expect(error).toStrictEqual(Object.assign(new Error(message), { code }));
     expect(Object.entries(error as object)).toEqual([["code", code]]);
     expect((error as Error).cause).toBeUndefined();
-    expect(log).toEqual(["guard", asked("new-key", "https://old.test")]);
-    expect(stored).toEqual(OLD);
+    expect(log).toEqual(["guard", ...calls]);
+    expect(redirects).toEqual([]);
+  };
+
+  it.each(REFUSALS)("stores nothing when the service answers with %s", async (_what, answer, code, message) => {
+    service.answer = answer;
+    await refuses(form("new-key", ""), code, message, asked("new-key", "https://old.test"));
   });
 
-  it("asks with the key and the address that apply after the save, and then stores what is entered", async () => {
-    for (const [secretKey, serverUrl, question, value] of [
-      [" new-key ", "", asked("new-key", "https://old.test"), { ...OLD, secretKey: "new-key" }],
-      ["new-key", " https://new.test ", asked("new-key", "https://new.test"), { ...OLD, secretKey: "new-key", serverUrl: "https://new.test" }],
-      ["old-key", "https://new.test", asked("old-key", "https://new.test"), { ...OLD, serverUrl: "https://new.test" }],
-    ] as const) {
-      log.length = 0;
-      stored = { ...OLD };
-      await save(form(secretKey, serverUrl));
-      expect(log).toEqual(["guard", question, written(value), ...redirected]);
-    }
+  it.each(["new\u200bkey", "\u2022\u2022key", "new key"])("does not send or store a key that cannot be sent as it is (%j)", async (secretKey) => {
+    await refuses(form(secretKey, ""), "secret-key-rejected", KEY);
   });
 
-  // [the environment, the key and the address that are entered]
-  it.each<[Record<string, string>, string, string]>([
-    [{}, "", "https://new.test"],
-    [{ secretKey: "env-key" }, "", "https://new.test"],
-    [{ secretKey: "env-key" }, "new-key", "https://new.test"],
-  ])("sends no key to a new address that it was not entered with (environment %j, key %j)", async (values, secretKey, serverUrl) => {
+  it("asks with the key and the address that apply after the save, and then stores them", async () => {
+    await saves(form(" new-key ", ""), asked("new-key", "https://old.test"), ...written({ ...OLD, secretKey: "new-key" }, "new-key", "https://old.test"));
+    stored = { ...OLD };
+    await saves(form("new-key", " https://new.test "), asked("new-key", "https://new.test"),
+      ...written({ ...OLD, secretKey: "new-key", serverUrl: "https://new.test" }, "new-key", "https://new.test"));
+    stored = { ...OLD };
+    await saves(form("old-key", "https://new.test"), asked("old-key", "https://new.test"), ...written({ ...OLD, serverUrl: "https://new.test" }, "old-key", "https://new.test"));
+    stored = {};
+    await saves(form("new-key", ""), asked("new-key"), ...written({ secretKey: "new-key", serverUrl: undefined }, "new-key"));
+  });
+
+  // [the environment, what is stored, the key and the address that are entered]
+  it.each<[Record<string, string>, object, string, string]>([
+    [{}, OLD, "", "https://new.test"],
+    [{}, {}, "", "https://new.test"],
+    [{ secretKey: "env-key" }, OLD, "", "https://new.test"],
+    [{ secretKey: "env-key" }, OLD, "new-key", "https://new.test"],
+  ])("takes no new address without the key that goes there (environment %j, stored %j, key %j)", async (values, before, secretKey, serverUrl) => {
     env = values;
-    const error = await Promise.resolve(save(form(secretKey, serverUrl))).catch((reason: unknown) => reason);
-    expect(error).toStrictEqual(Object.assign(new Error(REQUIRED), { code: "secret-key-required" }));
-    expect(log).toEqual(["guard"]);
-    expect(stored).toEqual(OLD);
+    stored = { ...before };
+    await refuses(form(secretKey, serverUrl), "secret-key-required", REQUIRED);
   });
 
-  // [the environment, the key and the address that are entered, what is asked, what is stored]
-  it.each<[Record<string, string>, string, string, unknown[], object]>([
-    [{ serverUrl: "https://env.test" }, "new-key", "https://new.test", [asked("new-key", "https://env.test")], { ...OLD, secretKey: "new-key" }],
-    [{ serverUrl: "https://env.test" }, "", "https://new.test", [], OLD],
-    [{ secretKey: "env-key" }, "env-key", "https://new.test", [asked("env-key", "https://new.test")], { ...OLD, serverUrl: "https://new.test" }],
-    [{ secretKey: "env-key" }, "new-key", "", [], OLD],
-    [{ secretKey: "env-key", serverUrl: "https://env.test" }, "new-key", "https://new.test", [], OLD],
-  ])("keeps a value that the environment %j fixes (key %j, address %j)", async (values, secretKey, serverUrl, questions, value) => {
+  it("leaves a value that the environment fixes as it is stored", async () => {
+    env = { serverUrl: "https://env.test" };
+    await saves(form("new-key", "https://new.test"), asked("new-key", "https://env.test"), ...written({ ...OLD, secretKey: "new-key" }, "new-key", "https://env.test"));
+    env = { secretKey: "env-key" };
+    stored = { ...OLD };
+    await saves(form("env-key", "https://new.test"), asked("env-key", "https://new.test"), ...written({ ...OLD, serverUrl: "https://new.test" }, "env-key", "https://new.test"));
+  });
+
+  // [the environment, what is stored, the key and the address that are entered]
+  it.each<[Record<string, string>, object, string, string]>([
+    [{}, OLD, "", ""],
+    [{}, OLD, " old-key ", "https://old.test"],
+    [{}, {}, "", ""],
+    [{ serverUrl: "https://env.test" }, OLD, "", "https://new.test"],
+    [{ secretKey: "env-key" }, OLD, "new-key", ""],
+    [{ secretKey: "env-key", serverUrl: "https://env.test" }, OLD, "new-key", "https://new.test"],
+  ])("sends and stores nothing without a new value (environment %j, stored %j, key %j, address %j)", async (values, before, secretKey, serverUrl) => {
     env = values;
-    await save(form(secretKey, serverUrl));
-    expect(log).toEqual(["guard", ...questions, written(value), ...redirected]);
+    stored = { ...before };
+    await saves(form(secretKey, serverUrl));
   });
 
-  it("asks again when another save ended meanwhile", async () => {
+  it("stores the two that were checked, also when another save ended meanwhile", async () => {
     service.answer = async () => {
-      if (stored.serverUrl === OLD.serverUrl) stored = { ...OLD, serverUrl: "https://other.test" };
+      stored = { secretKey: "other-key", serverUrl: "https://other.test" };
       return { configs: [] };
     };
-    await save(form("new-key", ""));
-    expect(log).toEqual([
-      "guard", asked("new-key", "https://old.test"), asked("new-key", "https://other.test"),
-      written({ ...OLD, secretKey: "new-key", serverUrl: "https://other.test" }), ...redirected,
-    ]);
+    await saves(form("new-key", ""), asked("new-key", "https://old.test"), ...written({ ...OLD, secretKey: "new-key" }, "new-key", "https://old.test"));
   });
 
-  it("asks the hosted service when there is no address", async () => {
-    stored = {};
-    await save(form("new-key", ""));
-    expect(log).toEqual(["guard", asked("new-key"), written({ secretKey: "new-key", serverUrl: undefined }), ...redirected]);
-  });
-
-  it("goes on without a question when nothing new is entered, also while the service is down", async () => {
-    service.answer = () => Promise.reject(httpError(500));
-    await save(form("", "https://old.test"));
-    expect(log).toEqual(["guard", written(OLD), ...redirected]);
+  it("ends when the stored settings cannot be read", async () => {
+    const timeout = new Error("Timed out while executing Postgres query");
+    for (const data of [form("new-key", ""), form("", "https://new.test"), form("new-key", "https://new.test")]) {
+      log.length = 0;
+      unreadable = timeout;
+      expect(await ended(save(data))).toBe(timeout);
+      expect(log).toEqual(["guard"]);
+      expect(redirects).toEqual([]);
+    }
   });
 });
