@@ -4,9 +4,9 @@
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { getNangoClient, importNangoConnection } from "../nango";
+import { getNangoClient, importNangoConnection, saveNangoSettings } from "../nango";
 import { _resetNangoConfigStoreForTests, setNangoConfigStore } from "../config-store";
 
 const servers: Server[] = [];
@@ -87,5 +87,30 @@ describe("getNangoClient", () => {
     ).rejects.toThrow();
     expect(firstCount).toBe(1);
     expect(secondCount).toBe(0);
+  });
+});
+
+describe("the question before a save", () => {
+  it("ends after ten seconds, also while the server still sends", async () => {
+    const limit = AbortSignal.timeout.bind(AbortSignal);
+    const limits = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => limit(ms / 50));
+    let sent = 0;
+    const address = await startServer((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      const timer = setInterval(() => void (sent += res.write(" ") ? 1 : 0), 10);
+      res.on("close", () => clearInterval(timer));
+    });
+    bindSettings(address);
+    try {
+      const end = await Promise.race([
+        saveNangoSettings({ secretKey: "entered-test-key" }).catch((error: { code?: string }) => error.code),
+        new Promise((resolve) => setTimeout(resolve, 3_000, "still waiting")),
+      ]);
+      expect(end).toBe("unreachable");
+      expect(limits.mock.calls).toEqual([[10_000]]);
+      expect(sent).toBeGreaterThan(1);
+    } finally {
+      limits.mockRestore();
+    }
   });
 });

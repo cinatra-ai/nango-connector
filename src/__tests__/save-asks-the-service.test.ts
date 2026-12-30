@@ -20,7 +20,7 @@ vi.mock("@nangohq/node", () => ({
       this.secretKey = input.secretKey;
     }
     listIntegrations = () => {
-      log.push(["asked", this.input, { ...this.http.defaults }]);
+      log.push(["asked", this.input, { ...this.http.defaults, signal: this.http.defaults.signal instanceof AbortSignal }]);
       return service.answer();
     };
   },
@@ -42,7 +42,7 @@ const ROADS = {
 const asked = (secretKey: string, host?: string) => [
   "asked",
   host === undefined ? { secretKey } : { secretKey, host },
-  { proxy: false, maxRedirects: 0, timeout: 10_000 },
+  { proxy: false, maxRedirects: 0, signal: true },
 ];
 const written = (value: object) => ["written", "nango", value];
 
@@ -73,6 +73,7 @@ beforeEach(() => {
 const httpError = (status: number) =>
   Object.assign(new Error("Request failed for new-key"), { response: { status, data: { error: "new-key" } } });
 const KEY = "The connection service (Nango) did not accept this secret key. Nothing was changed. Copy the secret key of your Nango environment, then try again.";
+const REQUIRED = "A new server URL needs the secret key of that service with it. Nothing was changed. Enter both, then try again.";
 const REACH = "The connection service (Nango) could not be reached. Nothing was changed. Check that it is running and that the server URL is right, then try again.";
 const FAILED = "The connection service (Nango) answered with an error. Nothing was changed. Check the server URL and the Nango server logs, then try again.";
 
@@ -99,11 +100,11 @@ describe.each(Object.entries(ROADS))("%s", (road, save) => {
     expect(stored).toEqual(OLD);
   });
 
-  it("asks with what is entered, and with what is in use for a blank field, and then stores it", async () => {
+  it("asks with the key and the address that apply after the save, and then stores what is entered", async () => {
     for (const [secretKey, serverUrl, question, value] of [
       [" new-key ", "", asked("new-key", "https://old.test"), { ...OLD, secretKey: "new-key" }],
-      ["", " https://new.test ", asked("old-key", "https://new.test"), { ...OLD, serverUrl: "https://new.test" }],
-      ["new-key", "https://new.test", asked("new-key", "https://new.test"), { ...OLD, secretKey: "new-key", serverUrl: "https://new.test" }],
+      ["new-key", " https://new.test ", asked("new-key", "https://new.test"), { ...OLD, secretKey: "new-key", serverUrl: "https://new.test" }],
+      ["old-key", "https://new.test", asked("old-key", "https://new.test"), { ...OLD, serverUrl: "https://new.test" }],
     ] as const) {
       log.length = 0;
       stored = { ...OLD };
@@ -112,13 +113,41 @@ describe.each(Object.entries(ROADS))("%s", (road, save) => {
     }
   });
 
-  it("asks with the values of the environment for a blank field, and does not store them", async () => {
-    env = { secretKey: "env-key", serverUrl: "https://env.test" };
+  // [the environment, the key and the address that are entered]
+  it.each<[Record<string, string>, string, string]>([
+    [{}, "", "https://new.test"],
+    [{ secretKey: "env-key" }, "", "https://new.test"],
+    [{ secretKey: "env-key" }, "new-key", "https://new.test"],
+  ])("sends no key to a new address that it was not entered with (environment %j, key %j)", async (values, secretKey, serverUrl) => {
+    env = values;
+    const error = await Promise.resolve(save(form(secretKey, serverUrl))).catch((reason: unknown) => reason);
+    expect(error).toStrictEqual(Object.assign(new Error(REQUIRED), { code: "secret-key-required" }));
+    expect(log).toEqual(["guard"]);
+    expect(stored).toEqual(OLD);
+  });
+
+  // [the environment, the key and the address that are entered, what is asked, what is stored]
+  it.each<[Record<string, string>, string, string, unknown[], object]>([
+    [{ serverUrl: "https://env.test" }, "new-key", "https://new.test", [asked("new-key", "https://env.test")], { ...OLD, secretKey: "new-key" }],
+    [{ serverUrl: "https://env.test" }, "", "https://new.test", [], OLD],
+    [{ secretKey: "env-key" }, "env-key", "https://new.test", [asked("env-key", "https://new.test")], { ...OLD, serverUrl: "https://new.test" }],
+    [{ secretKey: "env-key" }, "new-key", "", [], OLD],
+    [{ secretKey: "env-key", serverUrl: "https://env.test" }, "new-key", "https://new.test", [], OLD],
+  ])("keeps a value that the environment %j fixes (key %j, address %j)", async (values, secretKey, serverUrl, questions, value) => {
+    env = values;
+    await save(form(secretKey, serverUrl));
+    expect(log).toEqual(["guard", ...questions, written(value), ...redirected]);
+  });
+
+  it("asks again when another save ended meanwhile", async () => {
+    service.answer = async () => {
+      if (stored.serverUrl === OLD.serverUrl) stored = { ...OLD, serverUrl: "https://other.test" };
+      return { configs: [] };
+    };
     await save(form("new-key", ""));
-    await save(form("", "https://new.test"));
     expect(log).toEqual([
-      "guard", asked("new-key", "https://env.test"), written({ ...OLD, secretKey: "new-key" }), ...redirected,
-      "guard", asked("env-key", "https://new.test"), written({ ...OLD, secretKey: "new-key", serverUrl: "https://new.test" }), ...redirected,
+      "guard", asked("new-key", "https://old.test"), asked("new-key", "https://other.test"),
+      written({ ...OLD, secretKey: "new-key", serverUrl: "https://other.test" }), ...redirected,
     ]);
   });
 

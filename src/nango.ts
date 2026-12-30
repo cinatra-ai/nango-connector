@@ -294,22 +294,34 @@ export function verifyNangoWebhookSignature(
 }
 
 /**
- * Save the key and the address, once the service accepted them. A blank value keeps what is there. When the
- * service refuses the key or cannot be asked, nothing is stored, and the error says why in its `code`.
+ * Save the key and the address, once the service accepted the two that apply after the save. A blank value
+ * keeps what is there, and so does a value that the environment fixes. When the service refuses them or
+ * cannot be asked, nothing is stored, and the error says why in its `code`.
  */
 export async function saveNangoSettings(input: NangoSettings) {
-  const entered = { secretKey: input.secretKey?.trim(), serverUrl: input.serverUrl?.trim() };
-  const inUse = getNangoSettings();
-  const next = { secretKey: entered.secretKey || inUse.secretKey, serverUrl: entered.serverUrl || inUse.serverUrl };
-  if (next.secretKey?.trim() && (next.secretKey !== inUse.secretKey || next.serverUrl !== inUse.serverUrl)) {
+  const fixed = getNangoSettingsEnvManaged();
+  const entered = {
+    secretKey: (!fixed.secretKey && input.secretKey?.trim()) || undefined,
+    serverUrl: (!fixed.serverUrl && input.serverUrl?.trim()) || undefined,
+  };
+  // Another save can end while the service is asked. Then the two that apply now are asked about.
+  for (let accepted: NangoSettings | null = null; ; ) {
+    const inUse = getNangoSettings();
+    const next = { secretKey: entered.secretKey ?? inUse.secretKey?.trim(), serverUrl: entered.serverUrl ?? inUse.serverUrl?.trim() };
+    const isNewAddress = next.serverUrl !== inUse.serverUrl?.trim();
+    if (!next.secretKey || (!isNewAddress && next.secretKey === inUse.secretKey?.trim())) break;
+    if (accepted?.secretKey === next.secretKey && accepted.serverUrl === next.serverUrl) break;
+    // A key goes to a new address only when it was entered together with it.
+    if (isNewAddress && input.secretKey?.trim() !== next.secretKey) throw saveRefusal("secret-key-required");
     await checkNangoSettings(next);
+    accepted = next;
   }
 
   const current = readStoredNangoSettings();
   getNangoConfigStore().write(NANGO_CONNECTOR_ID, {
     ...current,
-    secretKey: entered.secretKey || current.secretKey,
-    serverUrl: entered.serverUrl || current.serverUrl,
+    secretKey: entered.secretKey ?? current.secretKey,
+    serverUrl: entered.serverUrl ?? current.serverUrl,
   } satisfies NangoSettings);
 
   // Best-effort: disable Nango Connect UI watermark on every key save.
@@ -324,6 +336,8 @@ export async function saveNangoSettings(input: NangoSettings) {
 
 /** Why the entered values were not saved. The host shows a sentence of its own for each code. */
 const SAVE_REFUSALS = {
+  "secret-key-required":
+    "A new server URL needs the secret key of that service with it. Nothing was changed. Enter both, then try again.",
   "secret-key-rejected":
     "The connection service (Nango) did not accept this secret key. Nothing was changed. Copy the secret key of your Nango environment, then try again.",
   unreachable:
@@ -332,12 +346,15 @@ const SAVE_REFUSALS = {
     "The connection service (Nango) answered with an error. Nothing was changed. Check the server URL and the Nango server logs, then try again.",
 } as const;
 
+const saveRefusal = (code: keyof typeof SAVE_REFUSALS) => Object.assign(new Error(SAVE_REFUSALS[code]), { code });
+
 /** Ask the service with these values. Its own error can echo the key, so only the reason goes on. */
 async function checkNangoSettings(settings: NangoSettings): Promise<void> {
   let code: keyof typeof SAVE_REFUSALS;
   try {
     const nango = nangoClientFor(settings);
-    nango.http.defaults.timeout = 10_000;
+    // For the whole answer: a server that sends a little at a time does not keep the save waiting.
+    nango.http.defaults.signal = AbortSignal.timeout(10_000);
     const { configs } = await nango.listIntegrations();
     // Another server can answer this address with a page.
     if (Array.isArray(configs)) return;
@@ -346,7 +363,7 @@ async function checkNangoSettings(settings: NangoSettings): Promise<void> {
     const status = readErrorStatus(error);
     code = status === undefined ? "unreachable" : status === 401 || status === 403 ? "secret-key-rejected" : "service-unavailable";
   }
-  throw Object.assign(new Error(SAVE_REFUSALS[code]), { code });
+  throw saveRefusal(code);
 }
 
 type ConnectUISettingsPayload = {
