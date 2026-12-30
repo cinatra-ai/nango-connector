@@ -293,12 +293,23 @@ export function verifyNangoWebhookSignature(
   }
 }
 
+/**
+ * Save the key and the address, once the service accepted them. A blank value keeps what is there. When the
+ * service refuses the key or cannot be asked, nothing is stored, and the error says why in its `code`.
+ */
 export async function saveNangoSettings(input: NangoSettings) {
+  const entered = { secretKey: input.secretKey?.trim(), serverUrl: input.serverUrl?.trim() };
+  const inUse = getNangoSettings();
+  const next = { secretKey: entered.secretKey || inUse.secretKey, serverUrl: entered.serverUrl || inUse.serverUrl };
+  if (next.secretKey?.trim() && (next.secretKey !== inUse.secretKey || next.serverUrl !== inUse.serverUrl)) {
+    await checkNangoSettings(next);
+  }
+
   const current = readStoredNangoSettings();
   getNangoConfigStore().write(NANGO_CONNECTOR_ID, {
     ...current,
-    secretKey: input.secretKey?.trim() || current.secretKey,
-    serverUrl: input.serverUrl?.trim() || current.serverUrl,
+    secretKey: entered.secretKey || current.secretKey,
+    serverUrl: entered.serverUrl || current.serverUrl,
   } satisfies NangoSettings);
 
   // Best-effort: disable Nango Connect UI watermark on every key save.
@@ -309,6 +320,33 @@ export async function saveNangoSettings(input: NangoSettings) {
   } catch {
     // getNangoClient throws when no secret key — safe to ignore
   }
+}
+
+/** Why the entered values were not saved. The host shows a sentence of its own for each code. */
+const SAVE_REFUSALS = {
+  "secret-key-rejected":
+    "The connection service (Nango) did not accept this secret key. Nothing was changed. Copy the secret key of your Nango environment, then try again.",
+  unreachable:
+    "The connection service (Nango) could not be reached. Nothing was changed. Check that it is running and that the server URL is right, then try again.",
+  "service-unavailable":
+    "The connection service (Nango) answered with an error. Nothing was changed. Check the server URL and the Nango server logs, then try again.",
+} as const;
+
+/** Ask the service with these values. Its own error can echo the key, so only the reason goes on. */
+async function checkNangoSettings(settings: NangoSettings): Promise<void> {
+  let code: keyof typeof SAVE_REFUSALS;
+  try {
+    const nango = nangoClientFor(settings);
+    nango.http.defaults.timeout = 10_000;
+    const { configs } = await nango.listIntegrations();
+    // Another server can answer this address with a page.
+    if (Array.isArray(configs)) return;
+    code = "service-unavailable";
+  } catch (error) {
+    const status = readErrorStatus(error);
+    code = status === undefined ? "unreachable" : status === 401 || status === 403 ? "secret-key-rejected" : "service-unavailable";
+  }
+  throw Object.assign(new Error(SAVE_REFUSALS[code]), { code });
 }
 
 type ConnectUISettingsPayload = {
@@ -635,8 +673,12 @@ export function getNangoClient() {
     throw new Error("The connection service is not configured. Set NANGO_SECRET_KEY or save a secret key in Cinatra.");
   }
 
+  return nangoClientFor(settings);
+}
+
+function nangoClientFor(settings: NangoSettings) {
   const nango = new Nango({
-    secretKey: settings.secretKey,
+    secretKey: settings.secretKey ?? "",
     ...(settings.serverUrl?.trim() ? { host: settings.serverUrl.trim() } : {}),
   });
 

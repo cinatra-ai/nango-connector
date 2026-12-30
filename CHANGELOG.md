@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Fixed: a new secret key or server URL is saved only after the connection service accepted it. Before, a refused key replaced the working one without a word.
 - Fixed: the connect dialog saves an already saved connection again only for its owner, as for a reconnect.
 - Fixed: a late dialog or webhook save no longer restores a disconnected connection or overwrites a newer one.
 - Added: `./connect-window` exports `openConnectWindow` to open the connect window and report connections, errors and closure.
