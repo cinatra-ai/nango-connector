@@ -260,6 +260,13 @@ describe("a read that names no person", () => {
 });
 
 describe("GitHub — one connection for the installation", () => {
+  it("is the only key that the definitions name as holding one connection", async () => {
+    const { NANGO_CONNECTOR_DEFINITIONS } = await import("../nango-connectors");
+    const named = Object.values(NANGO_CONNECTOR_DEFINITIONS).filter((definition) => definition.oneForInstallation);
+
+    expect(named.map((definition) => definition.key)).toEqual(["github"]);
+  });
+
   it("is returned to a read without a person although it is stored under a person", async () => {
     await savePersonal("ada", "ada-gh", "github");
 

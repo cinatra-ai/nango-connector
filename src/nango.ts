@@ -98,8 +98,9 @@ export const CINATRA_NANGO_CONNECTION_IDS = {
 // Connect button stores it under the person who made it: GitHub is connected by
 // an administrator, and every GitHub reader names no person (status, access
 // token, repository list). For these keys a save replaces the stored connection,
-// and a read without a person returns it.
-const SINGLE_CONNECTION_CONNECTOR_KEYS: ReadonlySet<NangoConnectorKey> = new Set(["github"]);
+// and a read without a person returns it. The definitions state it to the host
+// (`oneForInstallation`).
+export const SINGLE_CONNECTION_CONNECTOR_KEYS: ReadonlySet<NangoConnectorKey> = new Set(["github"]);
 
 const NANGO_CONNECTOR_ID = "nango";
 const NANGO_CONNECTIONS_CONNECTOR_ID = "nango_connections";
