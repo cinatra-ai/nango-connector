@@ -17,6 +17,7 @@ vi.mock("@nangohq/node", () => ({
     serverUrl = "https://nango.test";
     secretKey = "sk-test";
     constructor(_input: unknown) {}
+    listIntegrations = async () => ({ configs: [] });
   },
 }));
 // next/navigation redirect — the action core calls it after a successful save.

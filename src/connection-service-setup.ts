@@ -14,7 +14,7 @@
 
 import type { ConnectionServiceSetupProvider } from "@cinatra-ai/sdk-extensions";
 import { saveNangoSettingsFromForm } from "./actions-core";
-import { getNangoSettings, getNangoSettingsEnvManaged, getNangoStatus } from "./nango";
+import { getNangoSettings, getNangoSettingsEnvManaged, nangoStatusOf } from "./nango";
 
 type ConnectionServiceSetup = Awaited<ReturnType<ConnectionServiceSetupProvider["describe"]>>;
 type ConnectionServiceSetupField = ConnectionServiceSetup["fields"][number];
@@ -35,17 +35,21 @@ const SERVER_URL_HELP_ENV_MANAGED =
 const SERVER_URL_HELP_DEFAULT =
   "Leave blank to use the default hosted service. Set this only if you run your own Nango instance.";
 
+const SERVER_URL_HELP_SAVED =
+  "Leave blank to keep the saved address. For the hosted service enter https://api.nango.dev.";
+
 export function makeConnectionServiceSetupProvider(
   requireManage: () => Promise<void>,
 ): ConnectionServiceSetupProvider {
   return {
     async describe() {
-      const connected = getNangoStatus().status === "connected";
       const settings = getNangoSettings();
+      const connected = nangoStatusOf(settings).status === "connected";
       const envManaged = getNangoSettingsEnvManaged();
       // A key is already on file (env override or a previous save), so the
-      // field is a rotate-or-keep, not a first-time entry.
-      const hasSavedSecretKey = envManaged.secretKey || Boolean(settings.secretKey);
+      // field is a rotate-or-keep, not a first-time entry. One that could not be
+      // read now is not taken for a missing one.
+      const hasSavedSecretKey = envManaged.secretKey || Boolean(settings.secretKey?.trim()) || settings.unread === true;
 
       const secretKey: ConnectionServiceSetupField = {
         name: "secretKey",
@@ -60,7 +64,9 @@ export function makeConnectionServiceSetupProvider(
         kind: "url",
         required: false,
         placeholder: "https://api.nango.dev",
-        help: envManaged.serverUrl ? SERVER_URL_HELP_ENV_MANAGED : SERVER_URL_HELP_DEFAULT,
+        help: envManaged.serverUrl
+          ? SERVER_URL_HELP_ENV_MANAGED
+          : settings.serverUrl?.trim() || settings.unread ? SERVER_URL_HELP_SAVED : SERVER_URL_HELP_DEFAULT,
       };
       // An env-managed server URL wins host-side, so the field stays blank.
       const storedServerUrl = envManaged.serverUrl ? "" : (settings.serverUrl ?? "");
