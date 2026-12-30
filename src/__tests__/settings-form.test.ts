@@ -26,11 +26,14 @@ vi.mock("@nangohq/node", () => ({
 
 import { _resetNangoConfigStoreForTests, setNangoConfigStore } from "../config-store";
 import { makeConnectionServiceSetupProvider } from "../connection-service-setup";
+import { getNangoClient, getNangoStatus } from "../nango";
 import { NangoSettingsSection } from "../pages/nango-settings-page";
 
 const KEPT = { secretKey: "kept-key", serverUrl: "https://kept.test" };
 let stored: Record<string, unknown>;
 let env: Record<string, string>;
+/** The read of the saved settings. */
+let read: () => unknown;
 
 /** The form as a browser shows it, and what a submit of it ends with. */
 type Form = { markup: string; keyIsRequired: boolean; fields: Record<string, string>; submit: (entered: Record<string, string>) => Promise<unknown> };
@@ -91,9 +94,10 @@ beforeEach(() => {
   log.length = 0;
   stored = { ...KEPT };
   env = {};
+  read = () => stored;
   _resetNangoConfigStoreForTests();
   setNangoConfigStore({
-    read: (id, fallback) => (id === "nango" ? (stored as never) : fallback),
+    read: (id, fallback) => (id === "nango" ? (read() as never) : fallback),
     write: (id, value) => {
       log.push(["written", id, value]);
       stored = value as Record<string, unknown>;
@@ -165,6 +169,47 @@ it("the page checks the key at the address where it is used", async () => {
   stored = { secretKey: "kept-key" };
   await settingsPage();
   expect(log).toEqual(["https://kept.test", "https://api.nango.dev"].map((url) => ["status", `${url}/integrations`, { Authorization: "Bearer kept-key" }]));
+});
+
+describe("while the saved settings cannot be read", () => {
+  const notRead = () => {
+    throw new Error("Timed out while executing Postgres query");
+  };
+
+  it.each<Record<string, string>>([{}, { secretKey: "env-key" }])("the page asks nobody and proposes no address, with %o in the environment", async (values) => {
+    env = values;
+    read = notRead;
+    const { fields, markup } = await settingsPage();
+    expect(log).toEqual([]);
+    expect(fields).toEqual({ secretKey: "", serverUrl: "" });
+    expect(markup).toContain("The saved settings could not be read.");
+  });
+
+  it("the page asks at the address of the environment, which needs no saved one", async () => {
+    env = { secretKey: "env-key", serverUrl: "https://env.test" };
+    read = notRead;
+    await settingsPage();
+    expect(log).toEqual([["status", "https://env.test/integrations", { Authorization: "Bearer env-key" }]]);
+  });
+
+  it("no other request gets a client, except with the address of the environment", async () => {
+    read = notRead;
+    env = { secretKey: "env-key" };
+    expect(getNangoStatus().detail).toBe("The address of the connection service could not be read.");
+    expect(getNangoClient).toThrow("The settings of the connection service could not be read. Try again.");
+    env = { secretKey: "env-key", serverUrl: "https://env.test" };
+    await getNangoClient().listIntegrations();
+    expect(log).toEqual([["asked", { secretKey: "env-key", host: "https://env.test" }]]);
+  });
+
+  it("a save asks and stores nothing", async () => {
+    env = { secretKey: "env-key" };
+    const form = await setupStep();
+    log.length = 0;
+    read = notRead;
+    expect(await form.submit({ serverUrl: "https://new.test" })).toMatchObject({ message: "Timed out while executing Postgres query" });
+    expect(log).toEqual([["guard"]]);
+  });
 });
 
 it("the page without a key proposes the local address and asks for a key", async () => {

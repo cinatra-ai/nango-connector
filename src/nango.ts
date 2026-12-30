@@ -154,7 +154,7 @@ function purgeLegacyNangoConnectionConfig(): void {
   }
 }
 
-function readStoredNangoSettings(): NangoSettings {
+function readStoredNangoSettings(): NangoSettings | "unread" {
   // Fix: cold-boot Postgres timeout resilience.
   //
   // During cold boot, Turbopack compiles many routes in parallel worker_threads.
@@ -164,8 +164,9 @@ function readStoredNangoSettings(): NangoSettings {
   // fires (due to concurrent DDL contention — see database.ts:ensurePostgresSchema),
   // propagating the error crashes all 55 routes that transitively import auth-session.ts.
   //
-  // Graceful handling: on Postgres timeout, return {} (empty NangoSettings).
-  // isNangoConfigured() checks secretKey?.trim() — empty string/undefined → false.
+  // Graceful handling: on Postgres timeout, answer "unread": getNangoSettings()
+  // then has only the values of the environment. Without a key there,
+  // isNangoConfigured() → false.
   // auth.ts then initializes betterAuth without Google OAuth social provider,
   // which is acceptable (Google OAuth is optional; email/password auth still works).
   // The next warm request will succeed once schema init completes.
@@ -179,10 +180,7 @@ function readStoredNangoSettings(): NangoSettings {
     return stored;
   } catch (err) {
     if (err instanceof Error && err.message.includes("Timed out while executing Postgres query")) {
-      // Return empty administration — isNangoConfigured() will return false.
-      // This is safe: Nango being "unconfigured" at module eval time is
-      // indistinguishable from Nango not being set up at all.
-      return {};
+      return "unread";
     }
     throw err;
   }
@@ -200,8 +198,13 @@ export function buildNangoUserEndUserId(userId: string) {
   return `cinatra-user:${userId}`;
 }
 
-export function getNangoSettings(): NangoSettings {
-  const stored = readStoredNangoSettings();
+/**
+ * The key and the address in use. `addressUnread` says that the saved address could not be read and the
+ * environment sets none: no address then does not mean the hosted service, and the key is sent nowhere.
+ */
+export function getNangoSettings(): NangoSettings & { addressUnread?: true } {
+  const read = readStoredNangoSettings();
+  const stored = read === "unread" ? {} : read;
 
   // Env-override precedence is applied HOST-SIDE (cinatra-ai/cinatra#982,
   // Option A). The host reads the operator env vars declared in THIS package's
@@ -220,6 +223,7 @@ export function getNangoSettings(): NangoSettings {
   return {
     secretKey: env.secretKey || stored.secretKey,
     serverUrl: env.serverUrl || stored.serverUrl,
+    ...(read === "unread" && !env.serverUrl && { addressUnread: true }),
   };
 }
 
@@ -403,7 +407,9 @@ export function getNangoStatus() {
   if (settings.secretKey?.trim()) {
     return {
       status: "connected" as const,
-      detail: settings.serverUrl?.trim() ? `Using the configured connection service at ${settings.serverUrl.trim()}` : "Using the default hosted connection service.",
+      detail: settings.addressUnread
+        ? "The address of the connection service could not be read."
+        : settings.serverUrl?.trim() ? `Using the configured connection service at ${settings.serverUrl.trim()}` : "Using the default hosted connection service.",
     };
   }
 
@@ -682,6 +688,9 @@ export async function clearNangoConnectionRecords(
 
 export function getNangoClient() {
   const settings = getNangoSettings();
+  if (settings.addressUnread) {
+    throw new Error("The settings of the connection service could not be read. Try again.");
+  }
   if (!settings.secretKey?.trim()) {
     throw new Error("The connection service is not configured. Set NANGO_SECRET_KEY or save a secret key in Cinatra.");
   }
