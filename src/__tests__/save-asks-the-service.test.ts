@@ -96,9 +96,13 @@ beforeEach(() => {
     },
     write: (id, value) => {
       log.push(["written", id, value]);
-      stored = value as Record<string, unknown>;
+      // As the host: a write that leaves the key out keeps the stored one.
+      stored = { ...(stored.secretKey ? { secretKey: stored.secretKey } : {}), ...(value as Record<string, unknown>) };
     },
-    delete: () => {},
+    delete: (id) => {
+      log.push(["deleted", id]);
+      stored = {};
+    },
     resolveEnvOverrides: () => env,
   });
 });
@@ -107,6 +111,7 @@ const httpError = (status: number) =>
   Object.assign(new Error("Request failed for new-key"), { response: { status, data: { error: "new-key" } } });
 const KEY = "The connection service (Nango) did not accept this secret key. Nothing was changed. Copy the secret key of your Nango environment, then try again.";
 const FIXED = "The environment of this instance sets the secret key or the server URL. Nothing was changed. Leave that field blank, or change the value in the environment.";
+const CHANGED = "The settings were changed meanwhile. Nothing was saved. Load the page again, then try again.";
 const REQUIRED = "A new server URL needs the secret key of that service with it. Nothing was changed. Enter both, then try again.";
 const REACH = "The connection service (Nango) could not be reached. Nothing was changed. Check that it is running and that the server URL is right, then try again.";
 const FAILED = "The connection service (Nango) answered with an error. Nothing was changed. Check the server URL and the Nango server logs, then try again.";
@@ -193,15 +198,27 @@ describe.each(Object.entries(ROADS))("%s", (road, save) => {
     await refuses(form(secretKey, serverUrl), "secret-key-required", REQUIRED);
   });
 
-  it("leaves a value that the environment fixes as it is stored", async () => {
+  it("stores a new key with the address of the environment, where it was checked", async () => {
     env = { serverUrl: "https://env.test" };
     for (const serverUrl of ["", "https://env.test"]) {
       stored = { ...OLD };
-      await saves(form("new-key", serverUrl), asked("new-key", "https://env.test"), ...written({ ...OLD, secretKey: "new-key" }, "new-key", "https://env.test"));
+      await saves(form("new-key", serverUrl), asked("new-key", "https://env.test"), ...written({ ...OLD, secretKey: "new-key", serverUrl: "https://env.test" }, "new-key", "https://env.test"));
     }
+  });
+
+  it("stores no key of the environment, and keeps the saved one only where it was checked", async () => {
     env = { secretKey: "env-key" };
-    stored = { ...OLD };
-    await saves(form("env-key", "https://new.test"), asked("env-key", "https://new.test"), ...written({ ...OLD, serverUrl: "https://new.test" }, "env-key", "https://new.test"));
+    const data = form("env-key", "https://new.test");
+    const others = { serverUrl: "https://new.test", other: "stays" };
+    const window = written({}, "env-key", "https://new.test").slice(1);
+    await saves(data, asked("env-key", "https://new.test"), ["deleted", "nango"], ["written", "nango", others], ...window);
+    expect(stored).toEqual(others);
+    stored = { other: "stays" };
+    await saves(data, asked("env-key", "https://new.test"), ["deleted", "nango"], ["written", "nango", others], ...window);
+    expect(stored).toEqual(others);
+    stored = { ...OLD, secretKey: "env-key" };
+    await saves(data, asked("env-key", "https://new.test"), ["written", "nango", { ...others, secretKey: "env-key" }], ...window);
+    expect(stored).toEqual({ ...others, secretKey: "env-key" });
   });
 
   // [the environment, the key and the address that are entered]
@@ -241,12 +258,27 @@ describe.each(Object.entries(ROADS))("%s", (road, save) => {
     await saves(data, asked("new-key", "https://old.test"), ...written({ ...OLD, secretKey: "new-key" }, "new-key", "https://old.test"));
   });
 
-  it("stores the two that were checked, also when another save ended meanwhile", async () => {
+  it.each([
+    { ...OLD, secretKey: "other-key" }, { ...OLD, serverUrl: "https://other.test" }, {},
+  ])("refuses when the saved settings became %j meanwhile, and leaves them", async (other) => {
     service.answer = async () => {
-      stored = { secretKey: "other-key", serverUrl: "https://other.test" };
+      stored = other;
       return { configs: [] };
     };
-    await saves(form("new-key", ""), asked("new-key", "https://old.test"), ...written({ ...OLD, secretKey: "new-key" }, "new-key", "https://old.test"));
+    await refuses(form("new-key", ""), "changed-meanwhile", CHANGED, asked("new-key", "https://old.test"));
+    expect(stored).toBe(other);
+  });
+
+  it("ends when the settings cannot be read any more after the check", async () => {
+    const timeout = new Error("Timed out while executing Postgres query");
+    service.answer = async () => {
+      unreadable = timeout;
+      return { configs: [] };
+    };
+    log.length = 0;
+    expect(await ended(save(form("new-key", "")))).toEqual({ refusal: timeout });
+    expect(log).toEqual(["guard", asked("new-key", "https://old.test")]);
+    expect(stored).toEqual(OLD);
   });
 
   it("ends when the stored settings cannot be read", async () => {

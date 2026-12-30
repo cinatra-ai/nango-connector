@@ -14,7 +14,7 @@
 
 import type { ConnectionServiceSetupProvider } from "@cinatra-ai/sdk-extensions";
 import { saveNangoSettingsFromForm } from "./actions-core";
-import { getNangoSettings, getNangoSettingsEnvManaged, getNangoStatus } from "./nango";
+import { getNangoSettings, getNangoSettingsEnvManaged, nangoStatusOf } from "./nango";
 
 type ConnectionServiceSetup = Awaited<ReturnType<ConnectionServiceSetupProvider["describe"]>>;
 type ConnectionServiceSetupField = ConnectionServiceSetup["fields"][number];
@@ -43,8 +43,8 @@ export function makeConnectionServiceSetupProvider(
 ): ConnectionServiceSetupProvider {
   return {
     async describe() {
-      const connected = getNangoStatus().status === "connected";
       const settings = getNangoSettings();
+      const connected = nangoStatusOf(settings).status === "connected";
       const envManaged = getNangoSettingsEnvManaged();
       // A key is already on file (env override or a previous save), so the
       // field is a rotate-or-keep, not a first-time entry. One that could not be

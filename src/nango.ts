@@ -300,13 +300,13 @@ export function verifyNangoWebhookSignature(
 /**
  * Save the key and the address, once the service accepted the two that apply after the save. A blank value
  * keeps what is there. A value that the environment fixes takes no other one. When the service refuses them or
- * cannot be asked, nothing is stored, and the error says why in its `code`. Without a new value nothing is
- * asked, stored or sent.
+ * cannot be asked, or the saved settings changed meanwhile, nothing is stored, and the error says why in
+ * its `code`. Without a new value nothing is asked, stored or sent.
  */
 export async function saveNangoSettings(input: NangoSettings) {
-  // One reading for the check and for the write, so that what is stored is what was checked. It is not
-  // `readStoredNangoSettings`, which takes a database that does not answer for empty settings.
-  const stored = getNangoConfigStore().read<NangoSettings>(NANGO_CONNECTOR_ID, {});
+  // Not `readStoredNangoSettings`: it goes on without the saved settings when the database does not answer.
+  const readStored = () => getNangoConfigStore().read<NangoSettings>(NANGO_CONNECTOR_ID, {});
+  const stored = readStored();
   const fixed = getNangoConfigStore().resolveEnvOverrides?.() ?? {};
   const inUse = { secretKey: (fixed.secretKey || stored.secretKey)?.trim(), serverUrl: (fixed.serverUrl || stored.serverUrl)?.trim() };
   const next = {
@@ -327,10 +327,19 @@ export async function saveNangoSettings(input: NangoSettings) {
   if (/[?#]/.test(next.serverUrl ?? "")) throw saveRefusal("unreachable");
   await checkNangoSettings(next);
 
+  // The host's write that depends on what is stored refuses settings with a secret, so they are read once more.
+  const now = readStored();
+  if (now.secretKey !== stored.secretKey || now.serverUrl !== stored.serverUrl) throw saveRefusal("changed-meanwhile");
+  // What stands together was checked together, also once the environment sets nothing any more. A key of the environment
+  // is not stored. At an address that only it was checked for, the saved key goes.
+  const { secretKey: savedKey, ...others } = now;
+  const keepsKey = !fixed.secretKey || savedKey?.trim() === next.secretKey;
+  // A write that leaves the key out keeps the stored one, also one that could not be opened when it was read.
+  if (!keepsKey) getNangoConfigStore().delete(NANGO_CONNECTOR_ID);
   getNangoConfigStore().write(NANGO_CONNECTOR_ID, {
-    ...stored,
-    ...(!fixed.secretKey && { secretKey: next.secretKey }),
-    ...(!fixed.serverUrl && { serverUrl: next.serverUrl }),
+    ...others,
+    ...(keepsKey && { secretKey: next.secretKey }),
+    serverUrl: next.serverUrl,
   } satisfies NangoSettings);
 
   // Best-effort: disable the watermark of the connect window. The plan can refuse it.
@@ -339,6 +348,7 @@ export async function saveNangoSettings(input: NangoSettings) {
 
 /** Why the entered values were not saved. The host shows a sentence of its own for each code. */
 const SAVE_REFUSALS = {
+  "changed-meanwhile": "The settings were changed meanwhile. Nothing was saved. Load the page again, then try again.",
   "set-by-environment":
     "The environment of this instance sets the secret key or the server URL. Nothing was changed. Leave that field blank, or change the value in the environment.",
   "secret-key-required":
@@ -409,8 +419,11 @@ export function isNangoConfigured() {
 }
 
 export function getNangoStatus() {
-  const settings = getNangoSettings();
+  return nangoStatusOf(getNangoSettings());
+}
 
+/** The status with settings that were read already. */
+export function nangoStatusOf(settings: ReturnType<typeof getNangoSettings>) {
   if (settings.unread) {
     return {
       status: "not_connected" as const,

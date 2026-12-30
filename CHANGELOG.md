@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-- Fixed: a new secret key or server URL is saved only after the connection service accepted it. Before, a refused key replaced the working one without a word.
+- Fixed: a new secret key or server URL is saved only after the connection service accepted it. Before, a refused key replaced the working one without a word. A save is refused when the settings were changed meanwhile.
 - Changed: the settings form does not carry the saved key, and a new server URL is saved only with its key. An empty key field keeps the saved key.
 - Fixed: the connect dialog saves an already saved connection again only for its owner, as for a reconnect.
 - Fixed: a late dialog or webhook save no longer restores a disconnected connection or overwrites a newer one.

@@ -270,7 +270,7 @@ describe.each(STATES)("with $env in the environment and $saved saved", ({ env: v
     }
     expect(refusal).toBeUndefined();
     expect(log.slice(0, 2)).toEqual([["guard"], ["asked", { secretKey: "new-key", ...save }]]);
-    expect(stored).toEqual({ ...(saved as object), secretKey: "new-key" });
+    expect(stored).toEqual({ ...(saved as object), secretKey: "new-key", serverUrl: save.host });
   });
 });
 
