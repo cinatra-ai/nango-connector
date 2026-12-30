@@ -74,7 +74,7 @@ describe("github integration credentials (host getGitHubOAuthSettings parity)", 
     await expect(ensureNangoConnectorIntegration("github")).rejects.toThrow(
       "Save the GitHub client ID and client secret first.",
     );
-    expect(vi.mocked(readNangoOAuth2IntegrationCredentials)).toHaveBeenCalledWith("cinatra-github");
+    expect(vi.mocked(readNangoOAuth2IntegrationCredentials)).toHaveBeenCalledWith("cinatra-github", null);
   });
 
   it("re-applies the nango integration credentials with the host scope set", async () => {
@@ -94,6 +94,7 @@ describe("github integration credentials (host getGitHubOAuthSettings parity)", 
           scopes: "repo,workflow,read:user,user:email",
         },
       }),
+      null,
     );
   });
 });
@@ -113,6 +114,7 @@ describe("linkedin client credentials", () => {
           client_secret: "li-nango-secret",
         }),
       }),
+      null,
     );
   });
 
@@ -126,6 +128,7 @@ describe("linkedin client credentials", () => {
           client_secret: "li-db-secret",
         }),
       }),
+      null,
     );
   });
 

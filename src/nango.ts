@@ -683,9 +683,19 @@ function usableNangoClientFor(settings: ReturnType<typeof getNangoSettings>) {
  * The client for a call that answers "no connection service" with null: null without a key. Settings that could not be
  * read say nothing about that, so they are an error, as in `getNangoClient`.
  */
-function getNangoClientIfConfigured() {
+export function getNangoClientIfConfigured() {
   const settings = getNangoSettings();
   return settings.unread || settings.secretKey?.trim() ? usableNangoClientFor(settings) : null;
+}
+
+type NangoClient = ReturnType<typeof getNangoClient>;
+
+/** Directly before a write: what was read with a client goes only to the service that it was read for. */
+export function requireNangoClientInUse(nango: NangoClient) {
+  const now = getNangoClientIfConfigured();
+  if (now?.serverUrl !== nango.serverUrl || now?.secretKey !== nango.secretKey) {
+    throw new Error("The settings of the connection service changed meanwhile. Try again.");
+  }
 }
 
 type IntegrationCredentials =
@@ -732,10 +742,9 @@ export function throwNangoConnectError(
   throw failure;
 }
 
-/** Null only without a connection service, or when it has no such integration. A failed read throws, also one of the
- * settings; its text names no cause, because an error of the service can echo what was sent. */
-async function readNangoIntegration(providerConfigKey: string) {
-  const nango = getNangoClientIfConfigured();
+/** Null only without a connection service, or when it says that it has no such integration. A failed read throws, also
+ * one of the settings, and an answer that is no integration; its text names no cause, because an error of the service can echo what was sent. */
+async function readNangoIntegration(providerConfigKey: string, nango = getNangoClientIfConfigured()) {
   if (!nango) return null;
 
   try {
@@ -744,7 +753,8 @@ async function readNangoIntegration(providerConfigKey: string) {
       { include: ["credentials"] },
     );
 
-    return integration.data ?? null;
+    if (typeof integration.data?.unique_key !== "string") throw new Error("The answer is no integration.");
+    return integration.data;
   } catch (error) {
     if (readErrorStatus(error) === 404) return null;
     throwNangoConnectError("getIntegration", error);
@@ -767,11 +777,15 @@ export async function getNangoOAuth2IntegrationCredentials(
   return readNangoOAuth2IntegrationCredentials(providerConfigKey).catch(() => null);
 }
 
-/** The same, but a service that cannot be read is an error, not a missing client. */
+/**
+ * The same, but a service that cannot be read is an error, not a missing client. A caller that writes the client to the
+ * service gives the connection client that it writes with.
+ */
 export async function readNangoOAuth2IntegrationCredentials(
   providerConfigKey: string,
+  nango?: NangoClient | null,
 ): Promise<NangoOAuth2IntegrationCredentials | null> {
-  const integration = await readNangoIntegration(providerConfigKey);
+  const integration = await readNangoIntegration(providerConfigKey, nango);
   const credentials = integration?.credentials;
 
   if (!credentials || credentials.type !== "OAUTH2") {
@@ -795,7 +809,7 @@ const isFilled = (value: unknown): value is string => typeof value === "string" 
  * is asked only while no complete client is stored. The two are never mixed: an
  * id with the secret of another client is no client.
  */
-export async function getNangoGoogleOAuthClientCredentials(): Promise<{
+export async function getNangoGoogleOAuthClientCredentials(nango?: NangoClient | null): Promise<{
   clientId?: string;
   clientSecret?: string;
 }> {
@@ -806,7 +820,7 @@ export async function getNangoGoogleOAuthClientCredentials(): Promise<{
   if (isFilled(stored.clientId) && isFilled(stored.clientSecret)) {
     return { clientId: stored.clientId, clientSecret: stored.clientSecret };
   }
-  const held = await readNangoOAuth2IntegrationCredentials(CINATRA_NANGO_PROVIDER_CONFIG_KEYS.googleOAuth);
+  const held = await readNangoOAuth2IntegrationCredentials(CINATRA_NANGO_PROVIDER_CONFIG_KEYS.googleOAuth, nango);
   return { clientId: held?.clientId, clientSecret: held?.clientSecret };
 }
 
@@ -831,8 +845,7 @@ export async function ensureNangoIntegration(input: {
   providerConfigKey: string;
   displayName: string;
   credentials?: IntegrationCredentials;
-}) {
-  const nango = getNangoClientIfConfigured();
+}, nango = getNangoClientIfConfigured()) {
   if (!nango) return null;
 
   let existing: boolean;
@@ -843,6 +856,7 @@ export async function ensureNangoIntegration(input: {
     throwNangoConnectError("listIntegrations", error);
   }
 
+  requireNangoClientInUse(nango);
   const body = {
     display_name: input.displayName,
     ...(input.credentials ? { credentials: input.credentials } : {}),
@@ -925,10 +939,7 @@ export async function importNangoConnection(input: {
     const { ensureNangoConnectorIntegration } = await import("./nango-connect-ui");
     await ensureNangoConnectorIntegration(input.connectorKey, nango);
     // The same client makes the service ready and sends the credential to it, if it is still the one in use.
-    const now = getNangoClientIfConfigured();
-    if (now?.serverUrl !== nango.serverUrl || now?.secretKey !== nango.secretKey) {
-      throw new Error("The settings of the connection service changed meanwhile. Nothing was imported. Try again.");
-    }
+    requireNangoClientInUse(nango);
   }
 
   let response;

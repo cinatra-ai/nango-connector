@@ -6,12 +6,14 @@ import {
   ensureNangoIntegration,
   fetchGoogleUserinfoProfile,
   getNangoClient,
+  getNangoClientIfConfigured,
   getNangoConnection,
   getNangoGoogleOAuthClientCredentials,
   readNangoOAuth2IntegrationCredentials,
   isNangoConfigured,
   listSavedNangoConnections,
   replacesNangoConnection,
+  requireNangoClientInUse,
   requireNangoConnectionOwner,
   saveNangoConnectionRecord,
   throwNangoConnectError,
@@ -80,7 +82,7 @@ const YOUTUBE_NANGO_SCOPES = [
  * takes a complete pair from Nango first, then from the stored row.
  * Community Management scopes require the pair saved with the flag.
  */
-async function getLinkedInClientCredentials(): Promise<{
+async function getLinkedInClientCredentials(nango: ReturnType<typeof getNangoClientIfConfigured>): Promise<{
   clientId?: string;
   clientSecret?: string;
   organizationPosting: boolean;
@@ -109,6 +111,7 @@ async function getLinkedInClientCredentials(): Promise<{
 
   const nangoCredentials = await readNangoOAuth2IntegrationCredentials(
     CINATRA_NANGO_PROVIDER_CONFIG_KEYS.linkedin,
+    nango,
   );
   if (nangoCredentials?.clientId && nangoCredentials.clientSecret) {
     return { clientId: nangoCredentials.clientId, clientSecret: nangoCredentials.clientSecret, organizationPosting };
@@ -127,8 +130,8 @@ export function getNangoConnectorDefinitionByProviderConfigKey(providerConfigKey
   return Object.values(NANGO_CONNECTOR_DEFINITIONS).find((definition) => definition.providerConfigKey === providerConfigKey) ?? null;
 }
 
-/** `nango` is the client of an A2A import, which sends its credential with it afterwards. */
-export async function ensureNangoConnectorIntegration(connectorKey: NangoConnectorKey, nango?: ReturnType<typeof getNangoClient>) {
+/** One client reads what the integration needs and writes it. A caller that goes on with the service gives its own. */
+export async function ensureNangoConnectorIntegration(connectorKey: NangoConnectorKey, nango = getNangoClientIfConfigured()) {
   const definition = getNangoConnectorDefinition(connectorKey);
   const connectDisplayName = definition.connectDisplayName ?? definition.title;
 
@@ -138,9 +141,9 @@ export async function ensureNangoConnectorIntegration(connectorKey: NangoConnect
         provider: "openai",
         providerConfigKey: definition.providerConfigKey,
         displayName: connectDisplayName,
-      });
+      }, nango);
     case "gmail": {
-      const settings = await getNangoGoogleOAuthClientCredentials();
+      const settings = await getNangoGoogleOAuthClientCredentials(nango);
       if (!settings.clientId || !settings.clientSecret) {
         throw new Error("Save the Google OAuth client ID and client secret first.");
       }
@@ -155,16 +158,16 @@ export async function ensureNangoConnectorIntegration(connectorKey: NangoConnect
           client_secret: settings.clientSecret,
           scopes: GMAIL_NANGO_SCOPES,
         },
-      });
+      }, nango);
     }
     case "gemini":
       return ensureNangoIntegration({
         provider: "google-gemini",
         providerConfigKey: definition.providerConfigKey,
         displayName: connectDisplayName,
-      });
+      }, nango);
     case "googleCalendar": {
-      const settings = await getNangoGoogleOAuthClientCredentials();
+      const settings = await getNangoGoogleOAuthClientCredentials(nango);
       if (!settings.clientId || !settings.clientSecret) {
         throw new Error("Save the Google OAuth client ID and client secret first.");
       }
@@ -179,26 +182,27 @@ export async function ensureNangoConnectorIntegration(connectorKey: NangoConnect
           client_secret: settings.clientSecret,
           scopes: GOOGLE_CALENDAR_NANGO_SCOPES,
         },
-      });
+      }, nango);
     }
     case "apollo":
       return ensureNangoIntegration({
         provider: "apollo",
         providerConfigKey: definition.providerConfigKey,
         displayName: connectDisplayName,
-      });
+      }, nango);
     case "claude":
       return ensureNangoIntegration({
         provider: "anthropic",
         providerConfigKey: definition.providerConfigKey,
         displayName: connectDisplayName,
-      });
+      }, nango);
     case "github": {
       // Same chain the host's github surface uses for these credentials: the
       // Nango integration itself is the source of truth (this package's own
       // reader) — no host import.
       const credentials = await readNangoOAuth2IntegrationCredentials(
         CINATRA_NANGO_PROVIDER_CONFIG_KEYS.github,
+        nango,
       );
       if (!credentials?.clientId || !credentials?.clientSecret) {
         throw new Error("Save the GitHub client ID and client secret first.");
@@ -214,10 +218,10 @@ export async function ensureNangoConnectorIntegration(connectorKey: NangoConnect
           client_secret: credentials.clientSecret,
           scopes: GITHUB_NANGO_SCOPES,
         },
-      });
+      }, nango);
     }
     case "googleOAuth": {
-      const settings = await getNangoGoogleOAuthClientCredentials();
+      const settings = await getNangoGoogleOAuthClientCredentials(nango);
       if (!settings.clientId || !settings.clientSecret) {
         throw new Error("Save the Google OAuth client ID and client secret first.");
       }
@@ -232,10 +236,10 @@ export async function ensureNangoConnectorIntegration(connectorKey: NangoConnect
           client_secret: settings.clientSecret,
           scopes: GOOGLE_NANGO_SCOPES,
         },
-      });
+      }, nango);
     }
     case "linkedin": {
-      const settings = await getLinkedInClientCredentials();
+      const settings = await getLinkedInClientCredentials(nango);
       if (!settings.clientId || !settings.clientSecret) {
         throw new Error("Save the LinkedIn client ID and client secret first.");
       }
@@ -250,10 +254,10 @@ export async function ensureNangoConnectorIntegration(connectorKey: NangoConnect
           client_secret: settings.clientSecret,
           scopes: settings.organizationPosting ? LINKEDIN_ORGANIZATION_NANGO_SCOPES : LINKEDIN_NANGO_SCOPES,
         },
-      });
+      }, nango);
     }
     case "youtube": {
-      const settings = await getNangoGoogleOAuthClientCredentials();
+      const settings = await getNangoGoogleOAuthClientCredentials(nango);
       if (!settings.clientId || !settings.clientSecret) {
         throw new Error("Save the Google OAuth client ID and client secret first.");
       }
@@ -268,14 +272,14 @@ export async function ensureNangoConnectorIntegration(connectorKey: NangoConnect
           client_secret: settings.clientSecret,
           scopes: YOUTUBE_NANGO_SCOPES,
         },
-      });
+      }, nango);
     }
     case "wordpress":
       return ensureNangoIntegration({
         provider: "private-api-basic",
         providerConfigKey: definition.providerConfigKey,
         displayName: connectDisplayName,
-      });
+      }, nango);
     // Tailscale OAuth-client mode (cinatra-ai/tailscale-connector#23, Design C).
     // The `tailscale` template is auth_mode TWO_STEP: the OAuth client_id/secret
     // are CONNECTION-level credentials entered in the Nango Connect UI, so the
@@ -287,7 +291,7 @@ export async function ensureNangoConnectorIntegration(connectorKey: NangoConnect
         provider: "tailscale",
         providerConfigKey: definition.providerConfigKey,
         displayName: connectDisplayName,
-      });
+      }, nango);
     // A2A imports store the bearer token in credentials.apiKey and the URL in metadata.baseUrl.
     case "a2aServer":
       return createNangoIntegrationIfMissing({
@@ -305,14 +309,14 @@ export async function ensureNangoConnectorIntegration(connectorKey: NangoConnect
         provider: "apify",
         providerConfigKey: definition.providerConfigKey,
         displayName: connectDisplayName,
-      });
+      }, nango);
     // Drupal imports a per-site bearer token from `drush mcp-tools:remote-key-create`.
     case "drupal":
       return ensureNangoIntegration({
         provider: "private-api-bearer",
         providerConfigKey: definition.providerConfigKey,
         displayName: connectDisplayName,
-      });
+      }, nango);
   }
 }
 
@@ -333,8 +337,9 @@ export async function createNangoConnectSession(input: {
     throw new Error(`${definition.title} is not configured for the connection flow.`);
   }
 
-  await ensureNangoConnectorIntegration(input.connectorKey);
   const nango = getNangoClient();
+  await ensureNangoConnectorIntegration(input.connectorKey, nango);
+  requireNangoClientInUse(nango);
 
   if (input.reconnectConnectionId) {
     requireNangoConnectionOwner(

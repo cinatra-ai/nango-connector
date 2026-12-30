@@ -4,7 +4,7 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { sent, held } = vi.hoisted(() => ({ sent: [] as unknown[], held: { integration: null as unknown, duringSetup: (_service: string) => {} } }));
+const { sent, held } = vi.hoisted(() => ({ sent: [] as unknown[], held: { integration: null as unknown, during: (_call: string, _service: string) => {} } }));
 
 vi.mock("server-only", () => ({}));
 vi.mock("@nangohq/node", () => ({
@@ -16,12 +16,28 @@ vi.mock("@nangohq/node", () => ({
       this.secretKey = input.secretKey;
     }
     http = { defaults: {}, post: async (url: string) => (sent.push(["post", url]), { data: { imported: true } }) };
-    listIntegrations = async () => (sent.push("listIntegrations"), { configs: [{ unique_key: "cinatra-linkedin" }] });
-    getIntegration = async () => (sent.push("getIntegration"), { data: held.integration });
-    updateIntegration = async (_: unknown, body: unknown) => void sent.push(["updateIntegration", body]);
+    listIntegrations = async () => {
+      sent.push("listIntegrations");
+      held.during("listIntegrations", this.serverUrl);
+      return { configs: [{ unique_key: "cinatra-linkedin" }] };
+    };
+    getIntegration = async () => {
+      sent.push("getIntegration");
+      held.during("getIntegration", this.serverUrl);
+      return { data: held.integration };
+    };
+    updateIntegration = async (_: unknown, body: unknown) => {
+      sent.push(["updateIntegration", body]);
+      held.during("updateIntegration", this.serverUrl);
+    };
+    createConnectSession = async () => {
+      sent.push("createConnectSession");
+      held.during("createConnectSession", this.serverUrl);
+      return { data: { token: "session-token" } };
+    };
     createIntegration = async () => {
       sent.push("createIntegration");
-      held.duringSetup(this.serverUrl);
+      held.during("createIntegration", this.serverUrl);
     };
     getConnection = async () => (sent.push("getConnection"), { id: 1 });
     getToken = async () => (sent.push("getToken"), "token");
@@ -46,8 +62,8 @@ beforeEach(() => {
   rows = { nango: { serverUrl: "https://saved.test" } };
   sent.length = 0;
   written.length = 0;
-  held.duringSetup = () => {};
-  held.integration = { credentials: { type: "OAUTH2", client_id: "held-id", client_secret: "held-secret" } };
+  held.during = () => {};
+  held.integration = { unique_key: "held", credentials: { type: "OAUTH2", client_id: "held-id", client_secret: "held-secret" } };
   _resetNangoConfigStoreForTests();
   setNangoConfigStore({
     read: (id, fallback) => {
@@ -65,6 +81,7 @@ beforeEach(() => {
 
 const integration = { provider: "chat", providerConfigKey: "chat-key", displayName: "Chat" };
 const credentials = { type: "API_KEY", apiKey: "pasted" } as const;
+const CHANGED = "The settings of the connection service changed meanwhile. Try again.";
 const UNREAD = "The settings of the connection service could not be read. Try again.";
 
 describe("while the saved settings cannot be read", () => {
@@ -129,7 +146,6 @@ it("a connect of LinkedIn keeps the client at the service when the database answ
 
 it("an import that waits for its integration sends the credential only to the service that has it", async () => {
   const a2a = { connectorKey: "a2aServer", providerConfigKey: "chat-key", connectionId: "c-1", credentials } as const;
-  const CHANGED = "The settings of the connection service changed meanwhile. Nothing was imported. Try again.";
   const ready = ["listIntegrations", "createIntegration"];
   let env: Record<string, string>;
   _resetNangoConfigStoreForTests();
@@ -149,7 +165,10 @@ it("an import that waits for its integration sends the credential only to the se
     [() => { failures = Infinity; }, UNREAD],
     [() => {}, null],
   ] as const) {
-    [env, failures, rows, held.duringSetup] = [{ secretKey: "env-key" }, 0, { nango: { serverUrl: "https://saved.test" } }, change];
+    [env, failures, rows] = [{ secretKey: "env-key" }, 0, { nango: { serverUrl: "https://saved.test" } }];
+    held.during = (call) => {
+      if (call === "createIntegration") change();
+    };
     sent.length = written.length = 0;
     if (message) {
       await expect(nango.importNangoConnection(a2a)).rejects.toThrow(new Error(message));
@@ -166,16 +185,88 @@ it("an import makes that service ready to which it sends the credential, also wh
   const [mine, other] = [{ serverUrl: "https://saved.test" }, { serverUrl: "https://other.test" }];
   const madeReady: string[] = [];
   failures = 0;
-  held.duringSetup = (service) => {
+  held.during = (call, service) => {
+    if (call !== "createIntegration") return;
     madeReady.push(service);
     rows.nango = mine;
   };
   const imported = nango.importNangoConnection({ connectorKey: "a2aServer", providerConfigKey: "chat-key", connectionId: "c-1", credentials });
-  // While the import still loads the module of the setup.
+  // While the import still loads the module of the setup, and back before the setup compares.
   rows.nango = other;
+  held.during = ((during) => (call: string, service: string) => {
+    if (call === "listIntegrations") rows.nango = mine;
+    during(call, service);
+  })(held.during);
   await imported;
   expect(madeReady).toEqual(["https://saved.test"]);
   expect(sent).toEqual(["listIntegrations", "createIntegration", ["post", "https://saved.test/connections"]]);
+});
+
+/** Each of these takes the client of its integration from the service and writes it there. */
+const FROM_THE_SERVICE = ["linkedin", "github", "googleOAuth", "gmail", "googleCalendar", "youtube"] as const;
+const OTHER = { serverUrl: "https://other.test" };
+
+it.each(FROM_THE_SERVICE)("%s: a client is written only to the service that it was read from", async (connectorKey) => {
+  const saved = rows.nango;
+  const asked: string[][] = [];
+  failures = 0;
+  // The address changes while the service gives the client, or its list.
+  for (const during of ["getIntegration", "listIntegrations"]) {
+    rows = { nango: saved, linkedin: { clientId: "old-id", clientSecret: "old-secret" } };
+    sent.length = 0;
+    held.during = (call) => {
+      if (call === during) rows.nango = OTHER;
+    };
+    await expect(ensureNangoConnectorIntegration(connectorKey)).rejects.toThrow(new Error(CHANGED));
+    expect(sent).toEqual(["getIntegration", "listIntegrations"]);
+  }
+  // It changes and changes back: all goes to the one service.
+  rows.nango = saved;
+  held.during = (call, service) => {
+    asked.push([call, service]);
+    rows.nango = call === "getIntegration" ? OTHER : saved;
+  };
+  const all = ["getIntegration", "listIntegrations", connectorKey === "linkedin" ? "updateIntegration" : "createIntegration"].map((call) => [call, "https://saved.test"]);
+  await ensureNangoConnectorIntegration(connectorKey);
+  expect(asked.splice(0)).toEqual(all);
+  // The same when only the second reading of the settings gives the other address.
+  let readings = 0;
+  rows = { get nango() { return ++readings === 2 ? OTHER : saved; } };
+  held.during = (call, service) => void asked.push([call, service]);
+  await ensureNangoConnectorIntegration(connectorKey).catch(() => {});
+  expect(asked.filter(([, service]) => service !== "https://saved.test")).toEqual([]);
+});
+
+it.each(FROM_THE_SERVICE)("%s: an answer that is no integration is a failed read, and nothing is written", async (connectorKey) => {
+  const output = vi.spyOn(console, "error").mockImplementation(() => {});
+  failures = 0;
+  rows.linkedin = { clientId: "old-id", clientSecret: "old-secret" };
+  for (const answer of ["<html></html>", {}, null, undefined, [], { unique_key: 7 }, { credentials: { type: "OAUTH2", client_id: "other-id", client_secret: "other-secret" } }]) {
+    sent.length = 0;
+    held.integration = answer;
+    await expect(ensureNangoConnectorIntegration(connectorKey)).rejects.toThrow("The connection service (Nango) could not be reached or did not accept the request.");
+    expect(sent).toEqual(["getIntegration"]);
+  }
+  output.mockRestore();
+});
+
+it("a login starts at the service that was made ready for it", async () => {
+  const saved = rows.nango;
+  failures = 0;
+  const asked: string[][] = [];
+  held.during = (call, service) => {
+    asked.push([call, service]);
+    if (call === "createIntegration") rows.nango = OTHER;
+  };
+  await expect(createNangoConnectSession({ connectorKey: "github" })).rejects.toThrow(new Error(CHANGED));
+  expect(asked.splice(0).map(([call]) => call)).toEqual(["getIntegration", "listIntegrations", "createIntegration"]);
+  rows.nango = saved;
+  held.during = (call, service) => {
+    asked.push([call, service]);
+    rows.nango = call === "getIntegration" ? OTHER : saved;
+  };
+  expect(await createNangoConnectSession({ connectorKey: "github" })).toBe("session-token");
+  expect(asked).toEqual(["getIntegration", "listIntegrations", "createIntegration", "createConnectSession"].map((call) => [call, "https://saved.test"]));
 });
 
 it("without a key there is no service: each of these calls answers with null", async () => {
