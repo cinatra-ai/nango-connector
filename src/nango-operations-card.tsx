@@ -1,5 +1,6 @@
 import Link from "next/link";
-import { getNangoSettings, getNangoStatus } from "./nango";
+import { nangoStatusOf } from "./connection-service";
+import { getNangoSettings } from "./nango";
 
 function normalizeDashboardUrl(value?: string) {
   const trimmed = value?.trim();
@@ -16,7 +17,7 @@ function normalizeDashboardUrl(value?: string) {
 
 export function NangoOperationsCard() {
   const settings = getNangoSettings();
-  const status = getNangoStatus();
+  const status = nangoStatusOf(settings);
   const dashboardUrl = normalizeDashboardUrl(settings.serverUrl);
 
   return (
