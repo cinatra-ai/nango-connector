@@ -1,0 +1,293 @@
+// @vitest-environment jsdom
+// The settings are saved through the forms themselves: the settings page is drawn and submitted, and the
+// form of the setup step is filled as the host does it. A form does not carry the saved key.
+
+import { inspect } from "node:util";
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const { log } = vi.hoisted(() => ({ log: [] as unknown[] }));
+
+vi.mock("server-only", () => ({}));
+vi.mock("next/navigation", () => ({ redirect: (to: string) => void log.push(["redirect", to]) }));
+vi.mock("@cinatra-ai/sdk-extensions", () => ({ requireExtensionAction: async (...args: unknown[]) => void log.push(["guard", ...args]) }));
+vi.mock("@nangohq/node", () => ({
+  Nango: class {
+    http = { defaults: {}, get: async () => ({ data: {} }), put: async () => {} };
+    serverUrl = "https://hosted.test";
+    constructor(private input: object) {}
+    listIntegrations = async () => {
+      log.push(["asked", this.input]);
+      return { configs: [] };
+    };
+  },
+}));
+
+import { _resetNangoConfigStoreForTests, setNangoConfigStore } from "../config-store";
+import { makeConnectionServiceSetupProvider } from "../connection-service-setup";
+import { getNangoClient, getNangoStatus, isNangoConfigured } from "../nango";
+import { NangoSettingsSection } from "../pages/nango-settings-page";
+
+const KEPT = { secretKey: "kept-key", serverUrl: "https://kept.test" };
+let stored: Record<string, unknown>;
+let env: Record<string, string>;
+/** The read of the saved settings. */
+let read: () => unknown;
+
+/** The form as a browser shows it, and what a submit of it ends with. */
+type Form = { markup: string; keyIsRequired: boolean; fields: Record<string, string>; submit: (entered: Record<string, string>) => Promise<unknown> };
+
+async function settingsPage(): Promise<Form> {
+  const element = (await NangoSettingsSection({ redirectTo: "/done" })) as ReactNode;
+  // All that the page hands to its parts, also what they do not draw.
+  const handedOn = inspect(element, { depth: Infinity });
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  await act(async () => root.render(element));
+  const form = container.querySelector("form") as HTMLFormElement;
+  const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement;
+  return {
+    markup: container.innerHTML + handedOn,
+    fields: { secretKey: field("secretKey").value, serverUrl: field("serverUrl").value },
+    keyIsRequired: field("secretKey").required,
+    submit: async (entered) => {
+      for (const [name, value] of Object.entries(entered)) field(name).value = value;
+      expect(form.checkValidity()).toBe(true);
+      try {
+        await act(async () => form.requestSubmit());
+      } catch (error) {
+        return error;
+      }
+    },
+  };
+}
+
+async function setupStep(): Promise<Form> {
+  const provider = makeConnectionServiceSetupProvider(async () => void log.push(["guard"]));
+  const { fields: described } = await provider.describe();
+  const fields = Object.fromEntries(described.map(({ name, value }) => [name, value ?? ""]));
+  return {
+    markup: JSON.stringify(described),
+    fields,
+    keyIsRequired: described.find(({ name }) => name === "secretKey")?.required === true,
+    submit: async (entered) => {
+      const data = new FormData();
+      for (const [name, value] of Object.entries({ ...fields, ...entered })) data.set(name, value);
+      return provider.save(data).then(() => undefined, (error: unknown) => error);
+    },
+  };
+}
+
+const FORMS: [name: string, open: () => Promise<Form>, around: [guard: unknown[], ...after: unknown[][]]][] = [
+  ["the settings page", settingsPage, [["guard", "@cinatra-ai/nango-connector", "manage"], ["redirect", "/done"]]],
+  ["the setup step", setupStep, [["guard"]]],
+];
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("fetch", async (url: string, options: { headers: object }) => {
+    log.push(["status", url, options.headers]);
+    return new Response("{}");
+  });
+  document.body.innerHTML = "";
+  log.length = 0;
+  stored = { ...KEPT };
+  env = {};
+  read = () => stored;
+  _resetNangoConfigStoreForTests();
+  setNangoConfigStore({
+    read: (id, fallback) => (id === "nango" ? (read() as never) : fallback),
+    write: (id, value) => {
+      log.push(["written", id, value]);
+      stored = value as Record<string, unknown>;
+    },
+    delete: () => {},
+    resolveEnvOverrides: () => env,
+  });
+});
+
+describe.each(FORMS)("%s", (_name, open, [guard, ...after]) => {
+  const opened = async () => {
+    const form = await open();
+    log.length = 0;
+    return form;
+  };
+
+  it("does not carry the saved key, also one of the environment", async () => {
+    for (const values of [{}, { secretKey: "env-key" }] as Record<string, string>[]) {
+      env = values;
+      const form = await opened();
+      expect(form.fields).toEqual({ secretKey: "", serverUrl: "https://kept.test" });
+      expect(form.markup).not.toMatch(/kept-key|env-key/);
+      expect(form.markup).toContain("Leave blank to keep the current saved key.");
+    }
+  });
+
+  it("leaves the address empty where the environment sets it", async () => {
+    env = { serverUrl: "https://env.test" };
+    expect((await opened()).fields).toEqual({ secretKey: "", serverUrl: "" });
+  });
+
+  it("says what a blank address means", async () => {
+    const KEEPS = "Leave blank to keep the saved address. For the hosted service enter https://api.nango.dev.";
+    expect((await opened()).markup).toContain(KEEPS);
+    for (const settings of [{}, { secretKey: "kept-key" }]) {
+      stored = settings;
+      const { markup } = await opened();
+      expect(markup).not.toContain(KEEPS);
+      expect(markup).toContain("Leave blank to use the default hosted service.");
+    }
+    read = () => {
+      throw new Error("Timed out while executing Postgres query");
+    };
+    expect((await opened()).markup).toContain(KEEPS);
+    env = { serverUrl: "https://env.test" };
+    const { markup } = await opened();
+    expect(markup).not.toContain(KEEPS);
+    expect(markup).toContain("Set by this instance's environment");
+  });
+
+  it("asks for a key where the saved one is blank", async () => {
+    stored = { secretKey: "  " };
+    const form = await opened();
+    expect(form.markup).not.toContain("Leave blank to keep the current saved key.");
+    expect(form.keyIsRequired).toBe(true);
+  });
+
+  it("asks, stores and sends nothing for a changed address where the key field is left as it is", async () => {
+    const form = await opened();
+    expect(await form.submit({ serverUrl: "https://new.test" })).toMatchObject({ code: "secret-key-required" });
+    expect(log).toEqual([guard]);
+    expect(stored).toEqual(KEPT);
+  });
+
+  it("keeps what is saved where nothing is changed", async () => {
+    for (const settings of [KEPT, { secretKey: "kept-key" }]) {
+      stored = { ...settings };
+      const form = await opened();
+      expect(await form.submit({})).toBeUndefined();
+      expect(log).toEqual([guard, ...after]);
+      expect(stored).toEqual(settings);
+    }
+  });
+
+  it("saves a new key alone, and a new address with its key", async () => {
+    for (const entered of [{ secretKey: "new-key" }, { secretKey: "new-key", serverUrl: "https://new.test" }] as Record<string, string>[]) {
+      stored = { ...KEPT };
+      const next = { ...KEPT, ...entered };
+      const form = await opened();
+      expect(await form.submit(entered)).toBeUndefined();
+      expect(log).toEqual([guard, ["asked", { secretKey: next.secretKey, host: next.serverUrl }], ["written", "nango", next], ...after]);
+    }
+  });
+});
+
+it("the page checks the key at the address where it is used", async () => {
+  await settingsPage();
+  stored = { secretKey: "kept-key" };
+  await settingsPage();
+  expect(log).toEqual(["https://kept.test", "https://api.nango.dev"].map((url) => ["status", `${url}/integrations`, { Authorization: "Bearer kept-key" }]));
+});
+
+// Where the key and the address come from: the environment, the saved settings, nowhere, or saved settings that cannot be read.
+const ENV = { secretKey: "env-key", serverUrl: "https://env.test" };
+const HOSTED = "https://api.nango.dev";
+const UNREAD = "The saved settings of the connection service could not be read.";
+type State = {
+  env: Partial<typeof ENV>;
+  saved: Partial<typeof KEPT> | "unread";
+  /** What requests are sent with now, or why none is sent. */
+  uses: { key: string; host?: string } | "no key" | "unread";
+  /** What a save of the key "new-key" alone asks with and stores, or its refusal. */
+  save: { host?: string } | "set-by-environment" | "unread";
+};
+const STATES: State[] = [
+  { env: ENV, saved: KEPT, uses: { key: "env-key", host: "https://env.test" }, save: "set-by-environment" },
+  { env: ENV, saved: {}, uses: { key: "env-key", host: "https://env.test" }, save: "set-by-environment" },
+  { env: ENV, saved: "unread", uses: { key: "env-key", host: "https://env.test" }, save: "unread" },
+  { env: { secretKey: "env-key" }, saved: KEPT, uses: { key: "env-key", host: "https://kept.test" }, save: "set-by-environment" },
+  { env: { secretKey: "env-key" }, saved: {}, uses: { key: "env-key" }, save: "set-by-environment" },
+  { env: { secretKey: "env-key" }, saved: "unread", uses: "unread", save: "unread" },
+  { env: { serverUrl: "https://env.test" }, saved: KEPT, uses: { key: "kept-key", host: "https://env.test" }, save: { host: "https://env.test" } },
+  { env: { serverUrl: "https://env.test" }, saved: {}, uses: "no key", save: { host: "https://env.test" } },
+  { env: { serverUrl: "https://env.test" }, saved: "unread", uses: "unread", save: "unread" },
+  { env: {}, saved: KEPT, uses: { key: "kept-key", host: "https://kept.test" }, save: { host: "https://kept.test" } },
+  { env: {}, saved: { secretKey: "kept-key" }, uses: { key: "kept-key" }, save: {} },
+  { env: {}, saved: { serverUrl: "https://kept.test" }, uses: "no key", save: { host: "https://kept.test" } },
+  { env: {}, saved: {}, uses: "no key", save: {} },
+  { env: {}, saved: "unread", uses: "unread", save: "unread" },
+];
+
+describe.each(STATES)("with $env in the environment and $saved saved", ({ env: values, saved, uses, save }) => {
+  const failure = new Error("Timed out while executing Postgres query");
+  beforeEach(() => {
+    env = values;
+    if (saved !== "unread") stored = { ...saved };
+    else read = () => { throw failure; };
+  });
+
+  it("the status, the setup step and the client agree on whether requests can be sent", async () => {
+    const sends = typeof uses === "object";
+    const { host } = sends ? uses : {};
+    expect(getNangoStatus()).toEqual({
+      status: sends ? "connected" : "not_connected",
+      detail: uses === "unread" ? UNREAD : uses === "no key" ? "Add a secret key to enable API and OAuth connections."
+        : host ? `Using the configured connection service at ${host}` : "Using the default hosted connection service.",
+    });
+    expect(isNangoConfigured()).toBe(sends);
+    expect((await makeConnectionServiceSetupProvider(async () => {}).describe()).connected).toBe(sends);
+    if (sends) await getNangoClient().listIntegrations();
+    else expect(getNangoClient).toThrow(uses === "unread" ? "could not be read" : "is not configured");
+    expect(log).toEqual(sends ? [["asked", { secretKey: uses.key, ...(host && { host }) }]] : []);
+  });
+
+  it("the page asks with the same key at the same address, or says why it asks nobody", async () => {
+    const { markup, keyIsRequired } = await settingsPage();
+    expect(log).toEqual(typeof uses === "object" ? [["status", `${uses.host ?? HOSTED}/integrations`, { Authorization: `Bearer ${uses.key}` }]] : []);
+    expect(markup).toContain(uses === "unread" ? "The saved settings could not be read." : uses === "no key" ? "Not configured" : "Secret key accepted");
+    expect(keyIsRequired).toBe(uses === "no key");
+  });
+
+  it("both forms show the saved address only, and ask for a key only where there is none", async () => {
+    const shown = values.serverUrl || saved === "unread" ? "" : saved.serverUrl ?? "";
+    const [page, step] = [await settingsPage(), await setupStep()];
+    expect(step).toMatchObject({ fields: { secretKey: "", serverUrl: shown }, keyIsRequired: uses === "no key" });
+    // Without a key and an address the page proposes the local one.
+    const proposed = uses === "no key" && !values.serverUrl ? "http://localhost:3003" : "";
+    expect(page).toMatchObject({ fields: { secretKey: "", serverUrl: shown || proposed }, keyIsRequired: uses === "no key" });
+  });
+
+  it("a save of a key asks at the address in use, or changes nothing", async () => {
+    const form = await setupStep();
+    log.length = 0;
+    // Not the proposed or shown address: a blank field keeps the one in use.
+    const refusal = await form.submit({ secretKey: "new-key", serverUrl: "" });
+    if (typeof save === "string") {
+      expect(refusal).toEqual(save === "unread" ? failure : expect.objectContaining({ code: save }));
+      expect(log).toEqual([["guard"]]);
+      return;
+    }
+    expect(refusal).toBeUndefined();
+    expect(log.slice(0, 2)).toEqual([["guard"], ["asked", { secretKey: "new-key", ...save }]]);
+    expect(stored).toEqual({ ...(saved as object), secretKey: "new-key" });
+  });
+});
+
+it("the page without a key proposes the local address and asks for a key", async () => {
+  stored = {};
+  const form = await settingsPage();
+  expect(form.fields).toEqual({ secretKey: "", serverUrl: "http://localhost:3003" });
+  expect(form.markup).not.toContain("Leave blank to keep");
+  expect(form.keyIsRequired).toBe(true);
+  expect(log).toEqual([]);
+});
+
+it("the page says that the service cannot be reached without the text of the error", async () => {
+  vi.unstubAllGlobals();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  stored = { secretKey: "kept\nkey", serverUrl: "https://kept.test" };
+  const { markup } = await settingsPage();
+  expect(markup).toContain("Unable to reach the connection service.");
+  expect(markup).not.toMatch(/kept\nkey|kept\\nkey/);
+});
