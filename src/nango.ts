@@ -928,6 +928,11 @@ export async function importNangoConnection(input: {
     // A2A imports directly. Load the integration helper lazily because it imports this module.
     const { ensureNangoConnectorIntegration } = await import("./nango-connect-ui");
     await ensureNangoConnectorIntegration(input.connectorKey);
+    // The credential goes only to the service that was made ready for it.
+    const now = getNangoClientIfConfigured();
+    if (now?.serverUrl !== nango.serverUrl || now?.secretKey !== nango.secretKey) {
+      throw new Error("The settings of the connection service changed meanwhile. Nothing was imported. Try again.");
+    }
   }
 
   let response;

@@ -4,18 +4,25 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { sent, held } = vi.hoisted(() => ({ sent: [] as unknown[], held: { integration: null as unknown } }));
+const { sent, held } = vi.hoisted(() => ({ sent: [] as unknown[], held: { integration: null as unknown, duringSetup: () => {} } }));
 
 vi.mock("server-only", () => ({}));
 vi.mock("@nangohq/node", () => ({
   Nango: class {
-    serverUrl = "https://saved.test";
-    secretKey = "";
+    serverUrl: string;
+    secretKey: string;
+    constructor(input: { secretKey: string; host?: string }) {
+      this.serverUrl = input.host ?? "https://hosted.test";
+      this.secretKey = input.secretKey;
+    }
     http = { defaults: {}, post: async (url: string) => (sent.push(["post", url]), { data: { imported: true } }) };
     listIntegrations = async () => (sent.push("listIntegrations"), { configs: [{ unique_key: "cinatra-linkedin" }] });
     getIntegration = async () => (sent.push("getIntegration"), { data: held.integration });
     updateIntegration = async (_: unknown, body: unknown) => void sent.push(["updateIntegration", body]);
-    createIntegration = async () => void sent.push("createIntegration");
+    createIntegration = async () => {
+      sent.push("createIntegration");
+      held.duringSetup();
+    };
     getConnection = async () => (sent.push("getConnection"), { id: 1 });
     getToken = async () => (sent.push("getToken"), "token");
     get = async () => (sent.push("get"), { data: {} });
@@ -39,6 +46,7 @@ beforeEach(() => {
   rows = { nango: { serverUrl: "https://saved.test" } };
   sent.length = 0;
   written.length = 0;
+  held.duringSetup = () => {};
   held.integration = { credentials: { type: "OAUTH2", client_id: "held-id", client_secret: "held-secret" } };
   _resetNangoConfigStoreForTests();
   setNangoConfigStore({
@@ -117,6 +125,41 @@ it("a connect of LinkedIn keeps the client at the service when the database answ
   expect(sent).toEqual(["getIntegration", "listIntegrations", ["updateIntegration", expect.objectContaining({
     credentials: expect.objectContaining({ client_id: "held-id", client_secret: "held-secret" }),
   })]]);
+});
+
+it("an import that waits for its integration sends the credential only to the service that has it", async () => {
+  const a2a = { connectorKey: "a2aServer", providerConfigKey: "chat-key", connectionId: "c-1", credentials } as const;
+  const CHANGED = "The settings of the connection service changed meanwhile. Nothing was imported. Try again.";
+  const ready = ["listIntegrations", "createIntegration"];
+  let env: Record<string, string>;
+  _resetNangoConfigStoreForTests();
+  setNangoConfigStore({
+    read: (id, fallback) => {
+      if (id === "nango" && failures > 0) throw new Error("Timed out while executing Postgres query");
+      return (rows[id] ?? fallback) as never;
+    },
+    write: (id, value) => void written.push([id, value]),
+    delete: () => {},
+    resolveEnvOverrides: () => env,
+  });
+  for (const [change, message] of [
+    [() => { rows.nango = { serverUrl: "https://other.test" }; }, CHANGED],
+    [() => { env = { secretKey: "other-key" }; }, CHANGED],
+    [() => { env = {}; }, CHANGED],
+    [() => { failures = Infinity; }, UNREAD],
+    [() => {}, null],
+  ] as const) {
+    [env, failures, rows, held.duringSetup] = [{ secretKey: "env-key" }, 0, { nango: { serverUrl: "https://saved.test" } }, change];
+    sent.length = written.length = 0;
+    if (message) {
+      await expect(nango.importNangoConnection(a2a)).rejects.toThrow(new Error(message));
+      expect({ sent, written }).toEqual({ sent: ready, written: [] });
+    } else {
+      expect(await nango.importNangoConnection(a2a)).toEqual({ imported: true });
+      expect(sent).toEqual([...ready, ["post", "https://saved.test/connections"]]);
+      expect(written).toHaveLength(1);
+    }
+  }
 });
 
 it("without a key there is no service: each of these calls answers with null", async () => {
