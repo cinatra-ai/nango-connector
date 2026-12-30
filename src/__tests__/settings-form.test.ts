@@ -38,6 +38,9 @@ let read: () => unknown;
 /** The form as a browser shows it, and what a submit of it ends with. */
 type Form = { markup: string; keyIsRequired: boolean; fields: Record<string, string>; submit: (entered: Record<string, string>) => Promise<unknown> };
 
+/** The address field has more in its name than what it is. */
+const shortName = (name: string) => name.split(":")[0] as string;
+
 async function settingsPage(): Promise<Form> {
   const element = (await NangoSettingsSection({ redirectTo: "/done" })) as ReactNode;
   // All that the page hands to its parts, also what they do not draw.
@@ -46,7 +49,7 @@ async function settingsPage(): Promise<Form> {
   const root = createRoot(container);
   await act(async () => root.render(element));
   const form = container.querySelector("form") as HTMLFormElement;
-  const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement;
+  const field = (name: string) => [...form.querySelectorAll("input")].find((input) => shortName(input.name) === name) as HTMLInputElement;
   return {
     markup: container.innerHTML + handedOn,
     fields: { secretKey: field("secretKey").value, serverUrl: field("serverUrl").value },
@@ -66,14 +69,14 @@ async function settingsPage(): Promise<Form> {
 async function setupStep(): Promise<Form> {
   const provider = makeConnectionServiceSetupProvider(async () => void log.push(["guard"]));
   const { fields: described } = await provider.describe();
-  const fields = Object.fromEntries(described.map(({ name, value }) => [name, value ?? ""]));
+  const fields = Object.fromEntries(described.map(({ name, value }) => [shortName(name), value ?? ""]));
   return {
     markup: JSON.stringify(described),
     fields,
     keyIsRequired: described.find(({ name }) => name === "secretKey")?.required === true,
     submit: async (entered) => {
       const data = new FormData();
-      for (const [name, value] of Object.entries({ ...fields, ...entered })) data.set(name, value);
+      for (const { name } of described) data.set(name, { ...fields, ...entered }[shortName(name)] as string);
       return provider.save(data).then(() => undefined, (error: unknown) => error);
     },
   };
@@ -171,6 +174,41 @@ describe.each(FORMS)("%s", (_name, open, [guard, ...after]) => {
       expect(await form.submit({})).toBeUndefined();
       expect(log).toEqual([guard, ...after]);
       expect(stored).toEqual(settings);
+    }
+  });
+
+  // [what applies when the form is opened, what applies when it is sent], each as the saved settings and the environment
+  const HOSTED = { secretKey: "kept-key" };
+  const OTHER = { secretKey: "other-key", serverUrl: "https://other.test" };
+  it.each<[what: string, opened: [saved: object | "unread", env: Record<string, string>], sent: [saved: object, env: Record<string, string>]]>([
+    ["an address is saved where there was none", [HOSTED, {}], [OTHER, {}]],
+    ["another address is saved", [KEPT, {}], [OTHER, {}]],
+    ["the saved address is gone", [KEPT, {}], [HOSTED, {}]],
+    ["a key and an address are saved where there was nothing", [{}, {}], [OTHER, {}]],
+    ["a key is saved where there was none", [{}, {}], [HOSTED, {}]],
+    ["the saved key is gone", [KEPT, {}], [{ serverUrl: "https://kept.test" }, {}]],
+    ["the environment sets an address", [HOSTED, {}], [HOSTED, { serverUrl: "https://env.test" }]],
+    ["the environment sets another address", [KEPT, { serverUrl: "https://env.test" }], [KEPT, { serverUrl: "https://moved.test" }]],
+    ["the environment sets the address no more", [KEPT, { serverUrl: "https://env.test" }], [KEPT, {}]],
+    ["the settings can be read again", ["unread", {}], [KEPT, {}]],
+    ["the settings can be read again, with nothing in them", ["unread", {}], [{}, {}]],
+  ])("asks, stores and sends nothing when %s after the form was opened", async (_what, [savedThen, envThen], [savedNow, envNow]) => {
+    for (const entered of [{ secretKey: "new-key" }, { secretKey: "new-key", serverUrl: "" }, { secretKey: "new-key", serverUrl: "https://new.test" }] as Record<string, string>[]) {
+      env = envThen;
+      read = () => {
+        if (savedThen === "unread") throw new Error("Timed out while executing Postgres query");
+        return savedThen;
+      };
+      const form = await opened();
+      env = envNow;
+      read = () => stored;
+      stored = { ...savedNow };
+      expect(await form.submit(entered)).toMatchObject({
+        code: "changed-meanwhile",
+        message: "The settings were changed meanwhile. Nothing was saved. Load the page again, then try again.",
+      });
+      expect(log).toEqual([guard]);
+      expect(stored).toEqual(savedNow);
     }
   });
 

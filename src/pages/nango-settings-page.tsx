@@ -1,4 +1,5 @@
 import { saveNangoConnectionAction } from "../actions";
+import { addressFieldName } from "../actions-core";
 import { askNangoForIntegrations } from "../connection-service";
 import { getNangoSettings, getNangoSettingsEnvManaged } from "../nango";
 import { isNangoDevelopmentRuntime } from "../runtime-store";
@@ -149,7 +150,7 @@ export async function NangoSettingsSection({ searchParams, redirectTo = "/config
                   <LinkIcon aria-hidden="true" />
                 </InputGroupAddon>
                 <InputGroupInput
-                  name="serverUrl"
+                  name={addressFieldName(settings)}
                   type="url"
                   defaultValue={envManaged.serverUrl ? "" : serverUrlDefault}
                   placeholder="http://localhost:3003"

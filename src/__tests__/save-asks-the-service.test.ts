@@ -44,9 +44,10 @@ vi.mock("@nangohq/node", () => ({
   },
 }));
 
-import { makeSaveNangoConnectionAction } from "../actions-core";
+import { addressFieldName, makeSaveNangoConnectionAction } from "../actions-core";
 import { _resetNangoConfigStoreForTests, setNangoConfigStore } from "../config-store";
 import { makeConnectionServiceSetupProvider } from "../connection-service-setup";
+import { getNangoSettings } from "../nango";
 
 /** How the connect window looks, as somebody set it. */
 const LOOK = { defaultTheme: "dark", theme: { light: { primary: "#123456" }, dark: { primary: "#abcdef" } } };
@@ -83,10 +84,11 @@ const ended = async (save: Promise<unknown>) => {
   return end;
 };
 
+/** The form as it is opened now. */
 function form(secretKey: string, serverUrl: string) {
   const data = new FormData();
   data.set("secretKey", secretKey);
-  data.set("serverUrl", serverUrl);
+  data.set(addressFieldName(getNangoSettings()), serverUrl);
   return data;
 }
 
@@ -287,13 +289,22 @@ describe.each(Object.entries(ROADS))("%s", (road, save) => {
   });
 
   it("keeps what is saved for a field that the form does not have", async () => {
-    const address = new FormData();
-    address.set("serverUrl", "https://new.test");
+    const address = form("", "https://new.test");
+    address.delete("secretKey");
     await refuses(address, "secret-key-required", REQUIRED);
-    const data = new FormData();
+    const data = form("", "");
+    data.delete("secretKey");
     await saves(data);
-    data.set("secretKey", "new-key");
-    await saves(data, asked("new-key", "https://old.test"), ...written({ ...OLD, secretKey: "new-key" }, "new-key", "https://old.test"));
+  });
+
+  it("takes nothing from a form that does not say what it was opened with", async () => {
+    for (const entered of [{ secretKey: "new-key" }, { secretKey: "new-key", serverUrl: "" }, { secretKey: "new-key", serverUrl: "https://new.test" }, { secretKey: "new-key", "serverUrl:": "" }]) {
+      const data = new FormData();
+      for (const [name, value] of Object.entries(entered)) data.set(name, value);
+      log.length = 0;
+      await refuses(data, "changed-meanwhile", CHANGED);
+      expect(stored).toEqual(OLD);
+    }
   });
 
   // The address or the key that applies is another one after the check than before it.

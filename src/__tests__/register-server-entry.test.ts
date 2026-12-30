@@ -29,6 +29,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 import type { ExtensionHostContext } from "@cinatra-ai/sdk-extensions";
+import { addressFieldName } from "../actions-core";
 import { register } from "../register";
 import { _resetNangoConfigStoreForTests, getNangoConfigStore } from "../config-store";
 import {
@@ -244,6 +245,7 @@ describe("gated save action (host action-guard service)", () => {
     };
     const formData = new FormData();
     formData.set("secretKey", "sk-new");
+    formData.set(addressFieldName(getNangoSettings()), "");
     await expect(impl.saveNangoConnectionAction(formData)).rejects.toThrow(
       /action-guard service is not registered/,
     );
@@ -270,6 +272,7 @@ describe("gated save action (host action-guard service)", () => {
     };
     const formData = new FormData();
     formData.set("secretKey", "sk-new");
+    formData.set(addressFieldName(getNangoSettings()), "");
     await impl.saveNangoConnectionAction(formData);
     expect(guarded).toEqual(["@cinatra-ai/nango-connector:manage"]);
     expect(host.calls.write).toBeGreaterThan(0);
@@ -295,6 +298,7 @@ describe("gated save action (host action-guard service)", () => {
     };
     const formData = new FormData();
     formData.set("secretKey", "sk-new");
+    formData.set(addressFieldName(getNangoSettings()), "");
     await expect(impl.saveNangoConnectionAction(formData)).rejects.toThrow("forbidden");
     expect(host.calls.write).toBe(0);
   });

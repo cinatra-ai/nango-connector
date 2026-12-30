@@ -68,6 +68,7 @@ vi.mock("@nangohq/node", () => ({
 }));
 
 import { saveNangoConnectionAction } from "../actions";
+import { addressFieldName } from "../actions-core";
 import { _resetNangoConfigStoreForTests } from "../config-store";
 import { _resetNangoConnectionMaterializerForTests } from "../connection-materializer";
 import { register } from "../register";
@@ -147,7 +148,7 @@ const SAVE_ROADS: Array<{ road: string; saveOf: (registered: Registered) => Save
 function credentials(): FormData {
   const formData = new FormData();
   formData.set("secretKey", "secret");
-  formData.set("serverUrl", "https://nango.test");
+  formData.set(addressFieldName({}), "https://nango.test");
   return formData;
 }
 

@@ -13,7 +13,7 @@
 // import is TYPE-ONLY and the guard arrives injected.
 
 import type { ConnectionServiceSetupProvider } from "@cinatra-ai/sdk-extensions";
-import { saveNangoSettingsFromForm } from "./actions-core";
+import { addressFieldName, saveNangoSettingsFromForm } from "./actions-core";
 import { nangoStatusOf } from "./connection-service";
 import { getNangoSettings, getNangoSettingsEnvManaged } from "./nango";
 
@@ -60,7 +60,7 @@ export function makeConnectionServiceSetupProvider(
         help: hasSavedSecretKey ? SECRET_KEY_HELP_SAVED : SECRET_KEY_HELP_NEW,
       };
       const serverUrl: ConnectionServiceSetupField = {
-        name: "serverUrl",
+        name: addressFieldName(settings),
         label: "Server URL",
         kind: "url",
         required: false,

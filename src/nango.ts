@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { Nango, type ApiKeyCredentials, type BasicApiCredentials, type OAuth2Credentials } from "@nangohq/node";
 import { getNangoConfigStore } from "./config-store";
 import { GOOGLE_USERINFO_BASE_URL, GOOGLE_USERINFO_ENDPOINT } from "./google-account-identity";
@@ -312,17 +312,27 @@ export function verifyNangoWebhookSignature(
 }
 
 /**
+ * What a form of these settings goes by when it is opened: the address that applies, and whether there is a key.
+ * It repeats neither of them.
+ */
+export function nangoSettingsMark({ secretKey, serverUrl, unread }: NangoSettings & { unread?: true }): string {
+  return createHash("sha256").update(JSON.stringify([serverUrl?.trim() || "", Boolean(secretKey?.trim()), unread === true])).digest("hex");
+}
+
+/**
  * Save the key and the address, once the service accepted the two that apply after the save. A blank value
  * keeps what is there. A value that the environment fixes takes no other one. When the service refuses them or
  * cannot be asked, or the saved settings changed meanwhile, nothing is stored, and the error says why in
- * its `code`. Without a new value nothing is asked, stored or sent.
+ * its `code`. Without a new value nothing is asked, stored or sent. `openedAt` is the mark of the settings that
+ * the form was opened with: when others apply now, the entered values are not used at all.
  */
-export async function saveNangoSettings(input: NangoSettings) {
+export async function saveNangoSettings(input: NangoSettings, openedAt?: string) {
   // Not `readStoredNangoSettings`: it goes on without the saved settings when the database does not answer.
   const readStored = () => getNangoConfigStore().read<NangoSettings>(NANGO_CONNECTOR_ID, {});
   const stored = readStored();
   const fixed = getNangoConfigStore().resolveEnvOverrides?.() ?? {};
   const before = inForce(stored, fixed);
+  if (openedAt !== undefined && openedAt !== nangoSettingsMark(before)) throw saveRefusal("changed-meanwhile");
   const inUse = { secretKey: before.secretKey?.trim(), serverUrl: before.serverUrl?.trim() };
   const next = {
     secretKey: (!fixed.secretKey && input.secretKey?.trim()) || inUse.secretKey,
