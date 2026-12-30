@@ -59,12 +59,16 @@ function written() {
   return body && { id: body.credentials?.client_id, secret: body.credentials?.client_secret };
 }
 
+/** The service has the asked integration, with this client. */
+const holds = (credentials: object) =>
+  service.getIntegration.mockImplementation(async ({ uniqueKey }: { uniqueKey: string }) => ({ data: { unique_key: uniqueKey, credentials } }));
+
 beforeEach(() => {
   vi.resetAllMocks();
   rows.clear();
   vi.spyOn(console, "error").mockImplementation(() => {});
   service.listIntegrations.mockResolvedValue({ configs: [] });
-  service.getIntegration.mockResolvedValue({ data: { credentials: HELD } });
+  holds(HELD);
   setNangoConfigStore({
     read: (id, fallback) => (rows.has(id) ? rows.get(id) : fallback) as never,
     write: () => undefined,
@@ -103,14 +107,14 @@ describe("the Google client of Connect", () => {
 
 describe("the LinkedIn client of Connect", () => {
   it("uses the stored pair when Nango holds only an id", async () => {
-    service.getIntegration.mockResolvedValue({ data: { credentials: { type: "OAUTH2", client_id: HELD.client_id } } });
+    holds({ type: "OAUTH2", client_id: HELD.client_id });
     rows.set("linkedin", STORED);
     await ensureNangoConnectorIntegration("linkedin");
     expect(written()).toEqual({ id: STORED.clientId, secret: STORED.clientSecret });
   });
 
   it("asks for the client when the id and secret come from different sources", async () => {
-    service.getIntegration.mockResolvedValue({ data: { credentials: { type: "OAUTH2", client_id: HELD.client_id } } });
+    holds({ type: "OAUTH2", client_id: HELD.client_id });
     rows.set("linkedin", { clientSecret: STORED.clientSecret });
     await expect(ensureNangoConnectorIntegration("linkedin")).rejects.toThrow(
       "Save the LinkedIn client ID and client secret first.",
