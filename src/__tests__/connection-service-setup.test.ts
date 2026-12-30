@@ -12,6 +12,7 @@ vi.mock("@nangohq/node", () => ({
     serverUrl = "https://nango.test";
     secretKey = "sk-test";
     constructor(_input: unknown) {}
+    listIntegrations = async () => ({ configs: [] });
   },
 }));
 const { redirectCalls } = vi.hoisted(() => ({ redirectCalls: [] as string[] }));

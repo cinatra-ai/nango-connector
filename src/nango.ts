@@ -155,7 +155,7 @@ function purgeLegacyNangoConnectionConfig(): void {
   }
 }
 
-function readStoredNangoSettings(): NangoSettings {
+function readStoredNangoSettings(): NangoSettings | "unread" {
   // Fix: cold-boot Postgres timeout resilience.
   //
   // During cold boot, Turbopack compiles many routes in parallel worker_threads.
@@ -165,8 +165,9 @@ function readStoredNangoSettings(): NangoSettings {
   // fires (due to concurrent DDL contention — see database.ts:ensurePostgresSchema),
   // propagating the error crashes all 55 routes that transitively import auth-session.ts.
   //
-  // Graceful handling: on Postgres timeout, return {} (empty NangoSettings).
-  // isNangoConfigured() checks secretKey?.trim() — empty string/undefined → false.
+  // Graceful handling: on Postgres timeout, answer "unread": getNangoSettings()
+  // then has only the values of the environment. Without a key there,
+  // isNangoConfigured() → false.
   // auth.ts then initializes betterAuth without Google OAuth social provider,
   // which is acceptable (Google OAuth is optional; email/password auth still works).
   // The next warm request will succeed once schema init completes.
@@ -180,10 +181,7 @@ function readStoredNangoSettings(): NangoSettings {
     return stored;
   } catch (err) {
     if (err instanceof Error && err.message.includes("Timed out while executing Postgres query")) {
-      // Return empty administration — isNangoConfigured() will return false.
-      // This is safe: Nango being "unconfigured" at module eval time is
-      // indistinguishable from Nango not being set up at all.
-      return {};
+      return "unread";
     }
     throw err;
   }
@@ -201,8 +199,13 @@ export function buildNangoUserEndUserId(userId: string) {
   return `cinatra-user:${userId}`;
 }
 
-export function getNangoSettings(): NangoSettings {
-  const stored = readStoredNangoSettings();
+/**
+ * The key and the address in use. `unread` says that the saved ones could not be read and the environment
+ * does not set both: no address then does not mean the hosted service, and the key is sent nowhere.
+ */
+export function getNangoSettings(): NangoSettings & { unread?: true } {
+  const read = readStoredNangoSettings();
+  const stored = read === "unread" ? {} : read;
 
   // Env-override precedence is applied HOST-SIDE (cinatra-ai/cinatra#982,
   // Option A). The host reads the operator env vars declared in THIS package's
@@ -221,6 +224,7 @@ export function getNangoSettings(): NangoSettings {
   return {
     secretKey: env.secretKey || stored.secretKey,
     serverUrl: env.serverUrl || stored.serverUrl,
+    ...(read === "unread" && !(env.secretKey && env.serverUrl) && { unread: true }),
   };
 }
 
@@ -294,22 +298,92 @@ export function verifyNangoWebhookSignature(
   }
 }
 
+/**
+ * Save the key and the address, once the service accepted the two that apply after the save. A blank value
+ * keeps what is there. A value that the environment fixes takes no other one. When the service refuses them or
+ * cannot be asked, or the saved settings changed meanwhile, nothing is stored, and the error says why in
+ * its `code`. Without a new value nothing is asked, stored or sent.
+ */
 export async function saveNangoSettings(input: NangoSettings) {
-  const current = readStoredNangoSettings();
-  getNangoConfigStore().write(NANGO_CONNECTOR_ID, {
-    ...current,
-    secretKey: input.secretKey?.trim() || current.secretKey,
-    serverUrl: input.serverUrl?.trim() || current.serverUrl,
-  } satisfies NangoSettings);
-
-  // Best-effort: disable Nango Connect UI watermark on every key save.
-  // Silently ignored if the plan doesn't support it or the API call fails.
-  try {
-    const nango = getNangoClient();
-    applyNangoConnectUINoWatermark(nango).catch(() => null);
-  } catch {
-    // getNangoClient throws when no secret key — safe to ignore
+  // Not `readStoredNangoSettings`: it goes on without the saved settings when the database does not answer.
+  const readStored = () => getNangoConfigStore().read<NangoSettings>(NANGO_CONNECTOR_ID, {});
+  const stored = readStored();
+  const fixed = getNangoConfigStore().resolveEnvOverrides?.() ?? {};
+  const inUse = { secretKey: (fixed.secretKey || stored.secretKey)?.trim(), serverUrl: (fixed.serverUrl || stored.serverUrl)?.trim() };
+  const next = {
+    secretKey: (!fixed.secretKey && input.secretKey?.trim()) || inUse.secretKey,
+    serverUrl: (!fixed.serverUrl && input.serverUrl?.trim()) || inUse.serverUrl,
+  };
+  // An entered value that would not be used: its other half must not go to a service it was not meant for.
+  if ((["secretKey", "serverUrl"] as const).some((name) => fixed[name] && input[name]?.trim() && input[name].trim() !== inUse[name])) {
+    throw saveRefusal("set-by-environment");
   }
+  const isNewAddress = next.serverUrl !== inUse.serverUrl;
+  if (!isNewAddress && next.secretKey === inUse.secretKey) return;
+  // A key goes to a new address only when it was entered together with it.
+  if (!next.secretKey || (isNewAddress && input.secretKey?.trim() !== next.secretKey)) throw saveRefusal("secret-key-required");
+  // The HTTP client leaves such characters out of the key it sends, so another key than this one would be checked.
+  if (/[^\x21-\x7e]/.test(next.secretKey)) throw saveRefusal("secret-key-rejected");
+  if (next.serverUrl && !isUsableServerUrl(next.serverUrl)) throw saveRefusal("unreachable");
+  await checkNangoSettings(next);
+
+  // The host's write that depends on what is stored refuses settings with a secret, so they are read once more.
+  const now = readStored();
+  if (now.secretKey !== stored.secretKey || now.serverUrl !== stored.serverUrl) throw saveRefusal("changed-meanwhile");
+  // The two that were checked, in one write, also where the environment sets one of them now. The key was entered:
+  // without one, nothing comes this far.
+  getNangoConfigStore().write(NANGO_CONNECTOR_ID, { ...now, ...next } satisfies NangoSettings);
+
+  // Best-effort: disable the watermark of the connect window. The plan can refuse it.
+  applyNangoConnectUINoWatermark(nangoClientFor(next)).catch(() => null);
+}
+
+/**
+ * Whether the key can be sent to this address. A user name or a password in it would be sent in place of the key, and
+ * every call adds its own path at the end, which a query or a fragment would swallow.
+ */
+export function isUsableServerUrl(address: string): boolean {
+  if (/[?#]/.test(address) || !URL.canParse(address)) return false;
+  const { protocol, username, password } = new URL(address);
+  return /^https?:$/.test(protocol) && !username && !password;
+}
+
+/** Why the entered values were not saved. The host shows a sentence of its own for each code. */
+const SAVE_REFUSALS = {
+  "changed-meanwhile": "The settings were changed meanwhile. Nothing was saved. Load the page again, then try again.",
+  "set-by-environment":
+    "The environment of this instance sets the secret key or the server URL. Nothing was changed. Leave that field blank, or change the value in the environment.",
+  "secret-key-required":
+    "A new server URL needs the secret key of that service with it. Nothing was changed. Enter both, then try again.",
+  "secret-key-rejected":
+    "The connection service (Nango) did not accept this secret key. Nothing was changed. Copy the secret key of your Nango environment, then try again.",
+  unreachable:
+    "The connection service (Nango) could not be reached. Nothing was changed. Check that it is running and that the server URL is right, then try again.",
+  "service-unavailable":
+    "The connection service (Nango) answered with an error. Nothing was changed. Check the server URL and the Nango server logs, then try again.",
+} as const;
+
+const saveRefusal = (code: keyof typeof SAVE_REFUSALS) => Object.assign(new Error(SAVE_REFUSALS[code]), { code });
+
+/** Whether the service gave this list of integrations: another server can answer its address with a page. */
+export const isIntegrationList = (list: unknown) =>
+  Array.isArray(list) && list.every((entry) => typeof entry?.unique_key === "string" && entry.unique_key.trim());
+
+/** Ask the service with these values. Its own error can echo the key, so only the reason goes on. */
+async function checkNangoSettings(settings: NangoSettings): Promise<void> {
+  let code: keyof typeof SAVE_REFUSALS;
+  try {
+    const nango = nangoClientFor(settings);
+    // For the whole answer: a server that sends a little at a time does not keep the save waiting.
+    nango.http.defaults.signal = AbortSignal.timeout(10_000);
+    const answer: { configs?: unknown } | null = await nango.listIntegrations();
+    if (isIntegrationList(answer?.configs)) return;
+    code = "service-unavailable";
+  } catch (error) {
+    const status = readErrorStatus(error);
+    code = status === undefined ? "unreachable" : status === 401 || status === 403 ? "secret-key-rejected" : "service-unavailable";
+  }
+  throw saveRefusal(code);
 }
 
 type ConnectUISettingsPayload = {
@@ -342,13 +416,24 @@ async function applyNangoConnectUINoWatermark(nango: InstanceType<typeof Nango>)
   );
 }
 
+/** Whether requests can be sent now: as `getNangoClient` decides it. */
 export function isNangoConfigured() {
   const settings = getNangoSettings();
-  return Boolean(settings.secretKey?.trim());
+  return !settings.unread && Boolean(settings.secretKey?.trim());
 }
 
 export function getNangoStatus() {
-  const settings = getNangoSettings();
+  return nangoStatusOf(getNangoSettings());
+}
+
+/** The status with settings that were read already. */
+export function nangoStatusOf(settings: ReturnType<typeof getNangoSettings>) {
+  if (settings.unread) {
+    return {
+      status: "not_connected" as const,
+      detail: "The saved settings of the connection service could not be read.",
+    };
+  }
 
   if (settings.secretKey?.trim()) {
     return {
@@ -632,12 +717,19 @@ export async function clearNangoConnectionRecords(
 
 export function getNangoClient() {
   const settings = getNangoSettings();
+  if (settings.unread) {
+    throw new Error("The settings of the connection service could not be read. Try again.");
+  }
   if (!settings.secretKey?.trim()) {
     throw new Error("The connection service is not configured. Set NANGO_SECRET_KEY or save a secret key in Cinatra.");
   }
 
+  return nangoClientFor(settings);
+}
+
+function nangoClientFor(settings: NangoSettings) {
   const nango = new Nango({
-    secretKey: settings.secretKey,
+    secretKey: settings.secretKey ?? "",
     ...(settings.serverUrl?.trim() ? { host: settings.serverUrl.trim() } : {}),
   });
 

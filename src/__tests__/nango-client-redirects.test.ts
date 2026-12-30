@@ -1,12 +1,13 @@
 // The connection service client follows no redirect: a 3xx answer fails the
 // call, so requests go only to the configured service address. The cases run
-// the real client against local servers on the loopback interface.
+// the real client against local servers on the loopback interface. The key that
+// is entered is the one that the service gets before a save.
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { getNangoClient, importNangoConnection } from "../nango";
+import { getNangoClient, importNangoConnection, saveNangoSettings } from "../nango";
 import { _resetNangoConfigStoreForTests, setNangoConfigStore } from "../config-store";
 
 const servers: Server[] = [];
@@ -87,5 +88,46 @@ describe("getNangoClient", () => {
     ).rejects.toThrow();
     expect(firstCount).toBe(1);
     expect(secondCount).toBe(0);
+  });
+});
+
+describe("the question before a save", () => {
+  it("carries the entered key, and none goes to an address with a user name, a password, a query or a fragment", async () => {
+    const got: unknown[] = [];
+    const address = await startServer((req, res) => {
+      got.push([req.method, req.url, req.headers.authorization]);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: [] }));
+    });
+    bindSettings("http://localhost");
+    for (const wrong of [address.replace("//", "//name:word@"), address.replace("//", "//name@"), `${address}?x=`, `${address}#x`]) {
+      await expect(saveNangoSettings({ secretKey: "entered-test-key", serverUrl: wrong })).rejects.toMatchObject({ code: "unreachable" });
+    }
+    expect(got).toEqual([]);
+    await saveNangoSettings({ secretKey: "entered-test-key", serverUrl: `${address}/base` });
+    expect(got[0]).toEqual(["GET", "/base/integrations", "Bearer entered-test-key"]);
+  });
+
+  it("ends after ten seconds, also while the server still sends", async () => {
+    const limit = AbortSignal.timeout.bind(AbortSignal);
+    const limits = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => limit(ms / 50));
+    let sent = 0;
+    const address = await startServer((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      const timer = setInterval(() => void (sent += res.write(" ") ? 1 : 0), 10);
+      res.on("close", () => clearInterval(timer));
+    });
+    bindSettings(address);
+    try {
+      const end = await Promise.race([
+        saveNangoSettings({ secretKey: "entered-test-key" }).catch((error: { code?: string }) => error.code),
+        new Promise((resolve) => setTimeout(resolve, 3_000, "still waiting")),
+      ]);
+      expect(end).toBe("unreachable");
+      expect(limits.mock.calls).toEqual([[10_000]]);
+      expect(sent).toBeGreaterThan(1);
+    } finally {
+      limits.mockRestore();
+    }
   });
 });
