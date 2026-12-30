@@ -45,7 +45,7 @@ export function makeConnectionServiceSetupProvider(
       const envManaged = getNangoSettingsEnvManaged();
       // A key is already on file (env override or a previous save), so the
       // field is a rotate-or-keep, not a first-time entry.
-      const hasSavedSecretKey = envManaged.secretKey || Boolean(settings.secretKey);
+      const hasSavedSecretKey = envManaged.secretKey || Boolean(settings.secretKey?.trim());
 
       const secretKey: ConnectionServiceSetupField = {
         name: "secretKey",

@@ -36,15 +36,11 @@ function parseNangoConnectorForm(formData: FormData) {
  * field keeps the stored value. The caller runs the manage guard first. */
 export async function saveNangoSettingsFromForm(formData: FormData): Promise<void> {
   const parsed = parseNangoConnectorForm(formData);
-  try {
-    await saveNangoSettings({
-      secretKey: parsed.secretKey?.trim() || undefined,
-      serverUrl: parsed.serverUrl?.trim() || undefined,
-    });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Unable to save Nango settings.";
-    throw new Error(message);
-  }
+  // A refusal goes on as it is: the host reads the reason from its `code`.
+  await saveNangoSettings({
+    secretKey: parsed.secretKey?.trim() || undefined,
+    serverUrl: parsed.serverUrl?.trim() || undefined,
+  });
 }
 
 export function makeSaveNangoConnectionAction(

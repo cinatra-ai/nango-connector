@@ -85,12 +85,12 @@ async function checkNangoConnection({
       label: "Check failed",
       detail: `Connection service responded with HTTP ${response.status}.`,
     };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Unable to reach the connection service.";
+  } catch {
+    // The error's own text can repeat the key.
     return {
       status: "error",
       label: "Check failed",
-      detail: message,
+      detail: "Unable to reach the connection service.",
     };
   }
 }
@@ -106,7 +106,9 @@ export async function NangoSettingsSection({ searchParams, redirectTo = "/config
   const dashboardUrl = normalizeDashboardUrl(settings.serverUrl);
   const errorMessage = pickSearchParam(resolvedSearchParams.error);
   const saved = pickSearchParam(resolvedSearchParams.saved) === "1";
-  const serverUrlDefault = getDefaultServerUrl(settings.serverUrl);
+  const hasKey = envManaged.secretKey || Boolean(settings.secretKey?.trim());
+  // The page shows and checks the address that the key is used at now. Only without a key it proposes one.
+  const serverUrlDefault = hasKey ? (settings.serverUrl ?? "") : getDefaultServerUrl(settings.serverUrl);
   const status = await checkNangoConnection({
     secretKey: settings.secretKey,
     serverUrl: serverUrlDefault,
@@ -145,10 +147,9 @@ export async function NangoSettingsSection({ searchParams, redirectTo = "/config
               <Input
                 name="secretKey"
                 type="password"
-                defaultValue={envManaged.secretKey ? "" : (settings.secretKey ?? "")}
-                required={!envManaged.secretKey && !settings.secretKey}
+                required={!hasKey}
               />
-              {envManaged.secretKey || settings.secretKey ? (
+              {hasKey ? (
                 <span className="text-xs font-normal text-muted-foreground">Leave blank to keep the current saved key.</span>
               ) : null}
             </Label>

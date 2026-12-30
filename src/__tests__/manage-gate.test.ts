@@ -47,11 +47,15 @@ vi.mock("next/navigation", () => ({
     throw new Error(REDIRECT);
   },
 }));
-// The service client, kept off the network. A save uses it after the write.
+// The service client, kept off the network. A save asks it before the write, and uses it once more after it.
 vi.mock("@nangohq/node", () => ({
   Nango: class {
     serverUrl = "https://nango.test";
     secretKey = "secret";
+    listIntegrations = async () => {
+      calls.push({ port: "network.list", args: [] });
+      return { configs: [] };
+    };
     http = {
       defaults: {},
       get: async (...args: unknown[]) => {
@@ -167,6 +171,9 @@ describe.each(SAVE_ROADS)("$road runs behind the host's manage guard", ({ saveOf
     });
     expect(calls[0]).toEqual({ port: "guard", args: [PACKAGE_NAME, "manage"] });
     expect(calls.filter((call) => call.port === "guard")).toHaveLength(1);
+    const ports = calls.map((call) => call.port);
+    expect(ports.indexOf("network.list")).toBeGreaterThan(0);
+    expect(ports.indexOf("store.write")).toBeGreaterThan(ports.indexOf("network.list"));
     expect(calls).toContainEqual({
       port: "store.write",
       args: ["nango", expect.objectContaining({ secretKey: "secret", serverUrl: "https://nango.test" })],
