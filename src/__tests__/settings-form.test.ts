@@ -79,6 +79,9 @@ async function setupStep(): Promise<Form> {
   };
 }
 
+/** What the service answers to the check of the page. */
+let answer: () => Response;
+
 const FORMS: [name: string, open: () => Promise<Form>, around: [guard: unknown[], ...after: unknown[][]]][] = [
   ["the settings page", settingsPage, [["guard", "@cinatra-ai/nango-connector", "manage"], ["redirect", "/done"]]],
   ["the setup step", setupStep, [["guard"]]],
@@ -86,9 +89,11 @@ const FORMS: [name: string, open: () => Promise<Form>, around: [guard: unknown[]
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.stubGlobal("fetch", async (url: string, options: { headers: object }) => {
+  answer = () => Response.json({ data: [{ unique_key: "ink" }] });
+  vi.stubGlobal("fetch", async (url: string, options: { headers: object; redirect?: string }) => {
+    expect(options.redirect).toBe("manual");
     log.push(["status", url, options.headers]);
-    return new Response("{}");
+    return answer();
   });
   document.body.innerHTML = "";
   log.length = 0;
@@ -188,6 +193,24 @@ it("the page checks the key at the address where it is used", async () => {
   stored = { secretKey: "kept-key" };
   await settingsPage();
   expect(log).toEqual(["https://kept.test", "https://api.nango.dev"].map((url) => ["status", `${url}/integrations`, { Authorization: "Bearer kept-key" }]));
+});
+
+it("the page says that the key is accepted only for a list of integrations", async () => {
+  const UNREACHED = "Unable to reach the connection service.";
+  for (const [given, sentence] of [
+    [() => Response.json({ data: [] }), "Secret key accepted by the connection service."],
+    [() => new Response("<html>Sign in</html>"), UNREACHED],
+    [() => Response.json({}), UNREACHED],
+    [() => Response.json(null), UNREACHED],
+    [() => Response.json({ data: [{ unique_key: "ink" }, { unique_key: " " }] }), UNREACHED],
+    [() => new Response(null, { status: 302, headers: { location: "https://other.test" } }), "Connection service responded with HTTP 302."],
+    [() => new Response(null, { status: 401 }), "Connection service responded with HTTP 401."],
+  ] as const) {
+    answer = given;
+    const { markup } = await settingsPage();
+    expect(["Secret key accepted by the connection service.", UNREACHED, "Connection service responded with HTTP 302.", "Connection service responded with HTTP 401."]
+      .filter((text) => markup.includes(text))).toEqual([sentence]);
+  }
 });
 
 // Where the key and the address come from: the environment, the saved settings, nowhere, or saved settings that cannot be read.

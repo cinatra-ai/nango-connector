@@ -1,5 +1,5 @@
 import { saveNangoConnectionAction } from "../actions";
-import { getNangoSettings, getNangoSettingsEnvManaged } from "../nango";
+import { getNangoSettings, getNangoSettingsEnvManaged, isIntegrationList } from "../nango";
 import { isNangoDevelopmentRuntime } from "../runtime-store";
 import { Alert, AlertDescription, AlertTitle } from "@cinatra-ai/design-primitives";
 import { Button } from "@cinatra-ai/design-primitives";
@@ -69,10 +69,13 @@ async function checkNangoConnection({
     const response = await fetch(`${baseUrl.replace(/\/$/, "")}/integrations`, {
       headers: { Authorization: `Bearer ${secretKey.trim()}` },
       cache: "no-store",
+      redirect: "manual",
       signal: AbortSignal.timeout(3000),
     });
 
     if (response.ok) {
+      const answer = (await response.json()) as { data?: unknown } | null;
+      if (!isIntegrationList(answer?.data)) throw new Error("not the connection service");
       return {
         status: "connected",
         label: "Connected",
@@ -86,7 +89,7 @@ async function checkNangoConnection({
       detail: `Connection service responded with HTTP ${response.status}.`,
     };
   } catch {
-    // The error's own text can repeat the key.
+    // Also an answer of another server. The error's own text can repeat the key.
     return {
       status: "error",
       label: "Check failed",

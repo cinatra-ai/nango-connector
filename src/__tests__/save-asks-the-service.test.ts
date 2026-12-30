@@ -45,6 +45,8 @@ let stored: Record<string, unknown>;
 let env: Record<string, string>;
 /** The error of the next reading. */
 let unreadable: Error | null;
+/** The error of every write. */
+let unwritable: Error | null;
 
 const guard = async () => void log.push("guard");
 const ROADS = {
@@ -85,6 +87,7 @@ beforeEach(() => {
   stored = { ...OLD };
   env = {};
   unreadable = null;
+  unwritable = null;
   service.answer = async () => ({ configs: [] });
   _resetNangoConfigStoreForTests();
   setNangoConfigStore({
@@ -95,14 +98,11 @@ beforeEach(() => {
       return id === "nango" ? (stored as never) : fallback;
     },
     write: (id, value) => {
+      if (unwritable) throw unwritable;
       log.push(["written", id, value]);
-      // As the host: a write that leaves the key out keeps the stored one.
-      stored = { ...(stored.secretKey ? { secretKey: stored.secretKey } : {}), ...(value as Record<string, unknown>) };
+      stored = value as Record<string, unknown>;
     },
-    delete: (id) => {
-      log.push(["deleted", id]);
-      stored = {};
-    },
+    delete: (id) => void log.push(["deleted", id]),
     resolveEnvOverrides: () => env,
   });
 });
@@ -206,19 +206,13 @@ describe.each(Object.entries(ROADS))("%s", (road, save) => {
     }
   });
 
-  it("stores no key of the environment, and keeps the saved one only where it was checked", async () => {
+  it("stores the entered key with its new address, also when it is the one of the environment", async () => {
     env = { secretKey: "env-key" };
-    const data = form("env-key", "https://new.test");
-    const others = { serverUrl: "https://new.test", other: "stays" };
-    const window = written({}, "env-key", "https://new.test").slice(1);
-    await saves(data, asked("env-key", "https://new.test"), ["deleted", "nango"], ["written", "nango", others], ...window);
-    expect(stored).toEqual(others);
-    stored = { other: "stays" };
-    await saves(data, asked("env-key", "https://new.test"), ["deleted", "nango"], ["written", "nango", others], ...window);
-    expect(stored).toEqual(others);
-    stored = { ...OLD, secretKey: "env-key" };
-    await saves(data, asked("env-key", "https://new.test"), ["written", "nango", { ...others, secretKey: "env-key" }], ...window);
-    expect(stored).toEqual({ ...others, secretKey: "env-key" });
+    for (const before of [OLD, { other: "stays" }]) {
+      stored = { ...before };
+      const pair = { secretKey: "env-key", serverUrl: "https://new.test" };
+      await saves(form("env-key", "https://new.test"), asked("env-key", "https://new.test"), ...written({ ...before, ...pair }, "env-key", "https://new.test"));
+    }
   });
 
   // [the environment, the key and the address that are entered]
@@ -267,6 +261,14 @@ describe.each(Object.entries(ROADS))("%s", (road, save) => {
     };
     await refuses(form("new-key", ""), "changed-meanwhile", CHANGED, asked("new-key", "https://old.test"));
     expect(stored).toBe(other);
+  });
+
+  it("ends when the settings cannot be written, and leaves them", async () => {
+    unwritable = new Error("Timed out while executing Postgres query");
+    log.length = 0;
+    expect(await ended(save(form("new-key", "https://new.test")))).toEqual({ refusal: unwritable });
+    expect(log).toEqual(["guard", asked("new-key", "https://new.test")]);
+    expect(stored).toEqual(OLD);
   });
 
   it("ends when the settings cannot be read any more after the check", async () => {

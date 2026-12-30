@@ -330,17 +330,9 @@ export async function saveNangoSettings(input: NangoSettings) {
   // The host's write that depends on what is stored refuses settings with a secret, so they are read once more.
   const now = readStored();
   if (now.secretKey !== stored.secretKey || now.serverUrl !== stored.serverUrl) throw saveRefusal("changed-meanwhile");
-  // What stands together was checked together, also once the environment sets nothing any more. A key of the environment
-  // is not stored. At an address that only it was checked for, the saved key goes.
-  const { secretKey: savedKey, ...others } = now;
-  const keepsKey = !fixed.secretKey || savedKey?.trim() === next.secretKey;
-  // A write that leaves the key out keeps the stored one, also one that could not be opened when it was read.
-  if (!keepsKey) getNangoConfigStore().delete(NANGO_CONNECTOR_ID);
-  getNangoConfigStore().write(NANGO_CONNECTOR_ID, {
-    ...others,
-    ...(keepsKey && { secretKey: next.secretKey }),
-    serverUrl: next.serverUrl,
-  } satisfies NangoSettings);
+  // The two that were checked, in one write, also where the environment sets one of them now. The key was entered:
+  // without one, nothing comes this far.
+  getNangoConfigStore().write(NANGO_CONNECTOR_ID, { ...now, ...next } satisfies NangoSettings);
 
   // Best-effort: disable the watermark of the connect window. The plan can refuse it.
   applyNangoConnectUINoWatermark(nangoClientFor(next)).catch(() => null);
@@ -363,6 +355,10 @@ const SAVE_REFUSALS = {
 
 const saveRefusal = (code: keyof typeof SAVE_REFUSALS) => Object.assign(new Error(SAVE_REFUSALS[code]), { code });
 
+/** Whether the service gave this list of integrations: another server can answer its address with a page. */
+export const isIntegrationList = (list: unknown) =>
+  Array.isArray(list) && list.every((entry) => typeof entry?.unique_key === "string" && entry.unique_key.trim());
+
 /** Ask the service with these values. Its own error can echo the key, so only the reason goes on. */
 async function checkNangoSettings(settings: NangoSettings): Promise<void> {
   let code: keyof typeof SAVE_REFUSALS;
@@ -371,9 +367,7 @@ async function checkNangoSettings(settings: NangoSettings): Promise<void> {
     // For the whole answer: a server that sends a little at a time does not keep the save waiting.
     nango.http.defaults.signal = AbortSignal.timeout(10_000);
     const answer: { configs?: unknown } | null = await nango.listIntegrations();
-    // Another server can answer this address with a page.
-    const configs: unknown = answer?.configs;
-    if (Array.isArray(configs) && configs.every((config) => typeof config?.unique_key === "string" && config.unique_key.trim())) return;
+    if (isIntegrationList(answer?.configs)) return;
     code = "service-unavailable";
   } catch (error) {
     const status = readErrorStatus(error);
