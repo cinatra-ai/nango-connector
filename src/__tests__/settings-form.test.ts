@@ -238,6 +238,51 @@ describe.each(FORMS)("%s", (_name, open, [guard, ...after]) => {
   });
 });
 
+describe("a refresh of the settings page while something is typed", () => {
+  const TYPED = { secretKey: "typed-key", serverUrl: "https://typed.test" };
+  const cannotBeRead = () => { throw new Error("Timed out while executing Postgres query"); };
+
+  /** Draws the page, types into the form, draws the page again as a refresh does, and gives the form that is there then. */
+  async function typedThenRefreshed(meanwhile: () => void) {
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    const draw = async () => {
+      const element = (await NangoSettingsSection({ redirectTo: "/done" })) as ReactNode;
+      await act(async () => root.render(element));
+      const form = document.querySelector("form") as HTMLFormElement;
+      // Only what this form sends counts, not an input somewhere else on the page.
+      return { form, input: (name: string) => [...form.querySelectorAll("input")].find((one) => shortName(one.name) === name) as HTMLInputElement };
+    };
+    const first = await draw();
+    for (const [name, value] of Object.entries(TYPED)) first.input(name).value = value;
+    meanwhile();
+    const { form, input } = await draw();
+    log.length = 0;
+    return { form, entered: { secretKey: input("secretKey").value, serverUrl: input("serverUrl").value } };
+  }
+
+  it.each<[what: string, before: () => void, meanwhile: () => void, shown: string]>([
+    ["another address was saved", () => {}, () => { stored = { ...KEPT, serverUrl: "https://other.test" }; }, "https://other.test"],
+    ["a key was saved", () => { stored = { serverUrl: "https://kept.test" }; }, () => { stored = { ...KEPT }; }, "https://kept.test"],
+    ["the environment sets the address", () => {}, () => { env = { serverUrl: "https://env.test" }; }, ""],
+    ["the settings can be read again", () => { read = cannotBeRead; }, () => { read = () => stored; }, "https://kept.test"],
+  ])("empties the form and shows the settings of now when %s, and its submit saves nothing typed before", async (_what, before, meanwhile, shown) => {
+    before();
+    const { form, entered } = await typedThenRefreshed(meanwhile);
+    expect(entered).toEqual({ secretKey: "", serverUrl: shown });
+    const now = stored;
+    await act(async () => form.requestSubmit());
+    expect(log).toEqual([["guard", "@cinatra-ai/nango-connector", "manage"], ["redirect", "/done"]]);
+    expect(stored).toBe(now);
+  });
+
+  it("keeps what is typed when the same settings apply, and its submit saves it", async () => {
+    const { form, entered } = await typedThenRefreshed(() => {});
+    expect(entered).toEqual(TYPED);
+    await act(async () => form.requestSubmit());
+    expect(stored).toEqual(TYPED);
+  });
+});
+
 it("the page checks the key at the address where it is used", async () => {
   await settingsPage();
   stored = { secretKey: "kept-key" };

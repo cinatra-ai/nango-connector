@@ -97,6 +97,7 @@ export async function NangoSettingsSection({ searchParams, redirectTo = "/config
   // The page checks the key at the address where it is used now, and shows that address unless the environment sets it.
   // Only without a key it proposes one. An address that could not be read is neither asked nor replaced.
   const serverUrlDefault = hasKey ? (settings.serverUrl ?? "") : getDefaultServerUrl(settings.serverUrl);
+  const addressField = addressFieldName(settings);
   const status = settings.unread
     ? { status: "error" as const, label: "Check failed", detail: "The saved settings could not be read. Load the page again." }
     : await checkNangoConnection({
@@ -126,7 +127,8 @@ export async function NangoSettingsSection({ searchParams, redirectTo = "/config
 
       <Card>
         <CardContent className="p-6">
-          <form action={saveNangoConnectionAction} className="grid gap-4">
+          {/* Keyed by the settings it is opened with: when others apply after a refresh, what was typed for the earlier ones goes. */}
+          <form key={addressField} action={saveNangoConnectionAction} className="grid gap-4">
             <Input type="hidden" name="redirectTo" value={redirectTo} />
             <p className="text-sm leading-6 text-muted-foreground">
               Configure the shared connection service Cinatra uses to store and reuse external API credentials and OAuth
@@ -150,7 +152,7 @@ export async function NangoSettingsSection({ searchParams, redirectTo = "/config
                   <LinkIcon aria-hidden="true" />
                 </InputGroupAddon>
                 <InputGroupInput
-                  name={addressFieldName(settings)}
+                  name={addressField}
                   type="url"
                   defaultValue={envManaged.serverUrl ? "" : serverUrlDefault}
                   placeholder="http://localhost:3003"
