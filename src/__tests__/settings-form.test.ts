@@ -354,11 +354,14 @@ const STATES: State[] = [
   { env: {}, saved: "unread", uses: "unread", save: "changed-meanwhile" },
 ];
 
-describe.each(STATES)("with $env in the environment and $saved saved", ({ env: values, saved, uses, save }) => {
+/** The state, and for settings that cannot be read each way in which the read ends. */
+const CASES = STATES.flatMap((state) => (state.saved === "unread" ? ["Timed out while executing Postgres query", "connect ECONNREFUSED"] : [""]).map((failure) => ({ ...state, failure })));
+
+describe.each(CASES)("with $env in the environment and $saved saved $failure", ({ env: values, saved, uses, save, failure }) => {
   beforeEach(() => {
     env = values;
     if (saved !== "unread") stored = { ...saved };
-    else read = () => { throw new Error("Timed out while executing Postgres query"); };
+    else read = () => { throw new Error(failure); };
   });
 
   it("the status, the setup step and the client agree on whether requests can be sent", async () => {
@@ -392,19 +395,20 @@ describe.each(STATES)("with $env in the environment and $saved saved", ({ env: v
     expect(page).toMatchObject({ fields: { secretKey: "", serverUrl: shown || proposed }, keyIsRequired: uses === "no key" });
   });
 
-  it("a save of a key asks at the address in use, or changes nothing", async () => {
-    const form = await setupStep();
+  it.each(FORMS)("a save of a key on %s asks at the address in use, or changes nothing", async (_name, open, [guard, ...after]) => {
+    const form = await open();
     log.length = 0;
     // Not the proposed or shown address: a blank field keeps the one in use.
     const refusal = await form.submit({ secretKey: "new-key", serverUrl: "" });
     if (typeof save === "string") {
       expect(refusal).toMatchObject({ code: save });
-      expect(log).toEqual([["guard"]]);
+      expect(log).toEqual([guard]);
       return;
     }
     expect(refusal).toBeUndefined();
-    expect(log.slice(0, 2)).toEqual([["guard"], ["asked", { secretKey: "new-key", ...save }]]);
-    expect(stored).toEqual({ ...(saved as object), secretKey: "new-key", serverUrl: save.host });
+    const next = { ...(saved as object), secretKey: "new-key", serverUrl: save.host };
+    expect(log).toEqual([guard, ["asked", { secretKey: "new-key", ...save }], ["written", "nango", next], ...after]);
+    expect(stored).toEqual(next);
   });
 });
 

@@ -166,7 +166,8 @@ function readStoredNangoSettings(): NangoSettings | "unread" {
   // fires (due to concurrent DDL contention — see database.ts:ensurePostgresSchema),
   // propagating the error crashes all 55 routes that transitively import auth-session.ts.
   //
-  // Graceful handling: on Postgres timeout, answer "unread": getNangoSettings()
+  // Graceful handling: on that timeout, and on every other failed read (a lost
+  // connection too), answer "unread": getNangoSettings()
   // then has only the values of the environment. Without a key there,
   // isNangoConfigured() → false.
   // auth.ts then initializes betterAuth without Google OAuth social provider,
@@ -180,11 +181,8 @@ function readStoredNangoSettings(): NangoSettings | "unread" {
       purgeLegacyNangoConnectionConfig();
     }
     return stored;
-  } catch (err) {
-    if (err instanceof Error && err.message.includes("Timed out while executing Postgres query")) {
-      return "unread";
-    }
-    throw err;
+  } catch {
+    return "unread";
   }
 }
 
@@ -400,14 +398,21 @@ type ConnectUISettingsPayload = {
   theme: { light: { primary: string }; dark: { primary: string } };
 };
 
+/** Whether an answer holds a whole look of the connect window, each value of its kind. */
+function isConnectUILook(value: unknown): value is Omit<ConnectUISettingsPayload, "showWatermark"> {
+  const look = value as { defaultTheme?: unknown; theme?: { light?: { primary?: unknown }; dark?: { primary?: unknown } } } | null | undefined;
+  const isColor = (color: unknown) => typeof color === "string" && color.trim() !== "";
+  return ["light", "dark", "system"].includes(look?.defaultTheme as string) && isColor(look?.theme?.light?.primary) && isColor(look?.theme?.dark?.primary);
+}
+
 async function applyNangoConnectUINoWatermark(nango: InstanceType<typeof Nango>): Promise<void> {
   const baseUrl = (nango.serverUrl as string).replace(/\/$/, "");
   const headers = { Authorization: `Bearer ${nango.secretKey as string}` };
 
   // The write replaces the whole administration. So without a complete one that was read, nothing is written.
   const res = await nango.http.get(`${baseUrl}/api/v1/connect-ui-administration?env=prod`, { headers });
-  const current = (res.data as { data?: Partial<ConnectUISettingsPayload> } | null)?.data;
-  if (!current?.defaultTheme || !current.theme?.light?.primary || !current.theme.dark?.primary) return;
+  const current = (res.data as { data?: unknown } | null)?.data;
+  if (!isConnectUILook(current)) return;
 
   await nango.http.put(
     `${baseUrl}/api/v1/connect-ui-administration?env=prod`,

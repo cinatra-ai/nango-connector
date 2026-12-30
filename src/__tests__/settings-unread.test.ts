@@ -1,4 +1,4 @@
-// The environment sets only the key, and the database does not answer in time: nobody knows which service the key is
+// The environment sets only the key, and the saved settings cannot be read: nobody knows which service the key is
 // for. Every call that reads or changes something at the service sends nothing then. One whose empty answer decides
 // something ends with an error, and one that says "nothing" for every failure says so here too.
 
@@ -47,13 +47,17 @@ import { buildBearerAuthHeaderFromNango } from "../first-party-mcp";
 import * as nango from "../nango";
 import { createNangoConnectSession, ensureNangoConnectorIntegration } from "../nango-connect-ui";
 
-/** How many readings of the settings of the service fail from now on. */
+const TIMEOUT = new Error("Timed out while executing Postgres query");
+const NO_CONNECTION = Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+/** How many readings of the settings of the service fail from now on, and with what. */
 let failures: number;
+let failure: Error;
 let rows: Record<string, unknown>;
 const written: unknown[] = [];
 
 beforeEach(() => {
   failures = Infinity;
+  failure = TIMEOUT;
   rows = { nango: { serverUrl: "https://saved.test" } };
   sent.length = 0;
   written.length = 0;
@@ -62,7 +66,7 @@ beforeEach(() => {
     read: (id, fallback) => {
       if (id === "nango" && failures > 0) {
         failures -= 1;
-        throw new Error("Timed out while executing Postgres query");
+        throw failure;
       }
       return (rows[id] ?? fallback) as never;
     },
@@ -76,7 +80,11 @@ const integration = { provider: "chat", providerConfigKey: "chat-key", displayNa
 const credentials = { type: "API_KEY", apiKey: "pasted" } as const;
 const UNREAD = "The settings of the connection service could not be read. Try again.";
 
-describe("while the saved settings cannot be read", () => {
+describe.each([["does not answer in time", TIMEOUT], ["cannot be connected to", NO_CONNECTION]])("while the database %s", (_what, error) => {
+  beforeEach(() => {
+    failure = error;
+  });
+
   it.each<[name: string, call: () => Promise<unknown>, message?: string]>([
     ["the client of an integration, where a missing one decides", () => nango.readNangoOAuth2IntegrationCredentials("chat-key")],
     ["the Google client that Connect uses", () => nango.getNangoGoogleOAuthClientCredentials()],
