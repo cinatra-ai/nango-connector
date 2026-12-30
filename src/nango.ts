@@ -321,8 +321,7 @@ export async function saveNangoSettings(input: NangoSettings) {
   // Not `readStoredNangoSettings`: it goes on without the saved settings when the database does not answer.
   const readStored = () => getNangoConfigStore().read<NangoSettings>(NANGO_CONNECTOR_ID, {});
   const stored = readStored();
-  const readFixed = () => getNangoConfigStore().resolveEnvOverrides?.() ?? {};
-  const fixed = readFixed();
+  const fixed = getNangoConfigStore().resolveEnvOverrides?.() ?? {};
   const before = inForce(stored, fixed);
   const inUse = { secretKey: before.secretKey?.trim(), serverUrl: before.serverUrl?.trim() };
   const next = {
@@ -340,12 +339,18 @@ export async function saveNangoSettings(input: NangoSettings) {
   if (!isSendableKey(next.secretKey)) throw saveRefusal("secret-key-rejected");
   await checkNangoSettings(next);
 
-  // The host's write that depends on what is stored refuses settings with a secret, so they are read once more.
+  // The host's write that depends on what is stored refuses settings with a secret, so they are read once more, and
+  // the environment with them. Everything below goes by this one reading.
   const now = readStored();
-  if (!isSamePair(now, stored) || !isSamePair(inForce(now, readFixed()), before)) throw saveRefusal("changed-meanwhile");
+  const fixedNow = getNangoConfigStore().resolveEnvOverrides?.() ?? {};
   // The two that were checked, in one write, also where the environment sets one of them now. The key was entered:
   // without one, nothing comes this far.
-  getNangoConfigStore().write(NANGO_CONNECTOR_ID, { ...now, ...next } satisfies NangoSettings);
+  const written = { ...now, ...next } satisfies NangoSettings;
+  // Nothing changed since the start, and the pair that applies after the write is the one that was checked.
+  if (!isSamePair(now, stored) || !isSamePair(inForce(now, fixedNow), before) || !isSamePair(inForce(written, fixedNow), next)) {
+    throw saveRefusal("changed-meanwhile");
+  }
+  getNangoConfigStore().write(NANGO_CONNECTOR_ID, written);
 
   // Best-effort: disable the watermark of the connect window. The plan can refuse it.
   applyNangoConnectUINoWatermark(boundedNangoClientFor(next)).catch(() => null);

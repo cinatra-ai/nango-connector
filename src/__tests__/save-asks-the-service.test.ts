@@ -312,6 +312,18 @@ describe.each(Object.entries(ROADS))("%s", (road, save) => {
     expect(stored).toEqual(OLD);
   });
 
+  // Before the save it changes nothing, but the entered key would go to the old address, or the old key to the new one.
+  it.each<[what: string, meanwhile: Record<string, string>]>([
+    ["address", { serverUrl: OLD.serverUrl }], ["key", { secretKey: OLD.secretKey }], ["two", { serverUrl: OLD.serverUrl, secretKey: OLD.secretKey }],
+  ])("refuses when the environment starts to set the saved %s meanwhile, and stores nothing", async (_what, meanwhile) => {
+    service.answer = async () => {
+      env = meanwhile;
+      return { configs: [] };
+    };
+    await refuses(form("new-key", "https://new.test"), "changed-meanwhile", CHANGED, asked("new-key", "https://new.test"));
+    expect(stored).toEqual(OLD);
+  });
+
   it("refuses when the saved address changed meanwhile, also where the environment sets another one", async () => {
     env = { serverUrl: "https://env.test" };
     const other = { ...OLD, serverUrl: "https://other.test" };
