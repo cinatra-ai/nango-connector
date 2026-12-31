@@ -12,6 +12,7 @@ vi.mock("@nangohq/node", () => ({
     serverUrl = "https://nango.test";
     secretKey = "sk-test";
     constructor(_input: unknown) {}
+    listIntegrations = async () => ({ configs: [] });
   },
 }));
 const { redirectCalls } = vi.hoisted(() => ({ redirectCalls: [] as string[] }));
@@ -113,7 +114,7 @@ describe("describe()", () => {
     expect(secretKey.help).toMatch(/^From your Nango dashboard: Environment Settings → Secret Key\./);
     expect(secretKey).not.toHaveProperty("value");
     expect(serverUrl).toMatchObject({
-      name: "serverUrl",
+      name: expect.stringMatching(/^serverUrl:[0-9a-f]{64}$/),
       label: "Server URL",
       kind: "url",
       required: false,
@@ -186,7 +187,7 @@ describe("save()", () => {
     allowGuard(registry, guarded);
     const formData = new FormData();
     formData.set("secretKey", "  sk-new  ");
-    formData.set("serverUrl", "");
+    formData.set((await provider.describe()).fields[1]!.name, "");
     formData.set("redirectTo", "/setup");
     await provider.save(formData);
     expect(guarded).toEqual(["@cinatra-ai/nango-connector:manage"]);
